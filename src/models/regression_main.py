@@ -8,13 +8,13 @@ import argparse
 import pickle
 import optuna
 import time
-from joblib import Parallel, delayed
-import multiprocessing
+from filelock import FileLock
 from sklearn.model_selection import train_test_split
 import tensorflow as tf
 from tensorflow.keras.callbacks import EarlyStopping
-tf.config.threading.set_intra_op_parallelism_threads(60)
-tf.config.threading.set_inter_op_parallelism_threads(60)
+if "SLURM_JOB_ID" in os.environ:
+	tf.config.threading.set_intra_op_parallelism_threads(int(os.getenv("SLURM_CPUS_PER_TASK", "1")))
+	tf.config.threading.set_inter_op_parallelism_threads(1)
 tf.random.set_seed(42)
 
 warnings.simplefilter(action='ignore', category=Warning)
@@ -163,6 +163,39 @@ class regression(Base):
 				  callbacks=[csv_logger, checkpoint_callback])
 				  
 				  
+	def _cached_panel(self):
+		"""
+		Build the legacy panel once, sharing the completed cache across Optuna workers.
+		"""
+		os.makedirs(self.path_model, exist_ok=True)
+		path = os.path.join(self.path_model, "prepro.json")
+		# A single writer avoids reserializing the entire panel after every asset.
+		if not os.path.exists(path):
+			with FileLock(path + ".lock"):
+				if not os.path.exists(path):
+					blocks = []
+					for _, row in self.df_assets.iterrows():
+						self.to_process = row
+						self.load_data()
+						data, x, count, prices, volumes, rank, number, dates = rprepro().preprocessing(
+							self.df_data, self.df_ohlcv, row["1min"])
+						cut = int(len(x) * 7 // 10)
+						if not cut:
+							raise ValueError("Insufficient data for chronological split")
+						blocks.append(dict(x_train=x[:cut], x_test=x[cut:], y_train=data[:cut],
+							y_test=data[cut:], n_train=count[:cut], n_test=count[cut:],
+							scaler_p=prices[cut:], scaler_v=volumes, scaler_r=[rank], scaler_nb=[number],
+							dates=dates[cut:], asset=[row["OHLCV"]]))
+					if not blocks:
+						raise ValueError("No matching assets")
+					panel = {key: np.concatenate([b[key] for b in blocks]) for key in blocks[0]}
+					with open(path + ".tmp", "wb") as file:
+						pickle.dump(panel, file, protocol=pickle.HIGHEST_PROTOCOL)
+					os.replace(path + ".tmp", path)
+					return panel
+		with open(path, "rb") as file:
+			return pickle.load(file)
+
 	def combined_data_process(self):
 		"""
 		Running script with all the data combined.
@@ -171,64 +204,8 @@ class regression(Base):
 		self.get_files()
 		
 
-		manager = multiprocessing.Manager()
-		lock = manager.Lock()
-		
-		arrays_dict = manager.dict({'x_train': [],
-					  'x_test': [],
-					  'y_train': [],
-					  'y_test': [],
-					  'n_train': [],
-					  'n_test': [],
-					  'scaler_p': [],
-					  'scaler_v': [],
-					  'scaler_r': [],
-					  'scaler_nb': [],
-					  'dates': [],
-					  'asset': []})
-		
-		def func_prepro(i, row, lock, arrays_dict):
+		arrays_dict = self._cached_panel()
 
-			with lock:
-				self.to_process = self.df_assets.loc[i]
-				self.load_data()
-				asset = self.df_assets.loc[i,'OHLCV']
-				df_data = self.df_data.copy()
-				df_ohlcv = self.df_ohlcv.copy()
-				to_process = self.to_process.copy()
-			
-			data, ohlcv, n_interval, scaler_p, scaler_v, scaler_r, scaler_nb, dates = rprepro().preprocessing(df_data=df_data, df_ohlcv=df_ohlcv, new_var=to_process['1min'])
-
-			x_train, x_test, y_train, y_test = train_test_split(ohlcv, data, test_size=0.3, shuffle=False)
-			_, _, n_train, n_test = train_test_split(ohlcv, n_interval, test_size=0.3, shuffle=False)
-			
-			_, dates, _, scaler_p = train_test_split(dates, scaler_p, test_size=0.3, shuffle=False)
-			
-			with lock:
-				for key in dict(arrays_dict):
-						
-					updated_list = arrays_dict[key]
-					updated_list.append(locals()[key])
-					arrays_dict[key] = updated_list
-
-		try: 
-			with open(os.path.join(self.path_model, 'prepro.json'), 'rb') as file:
-				arrays_dict = pickle.load(file)
-	
-		except:
-			Parallel(n_jobs=-1)(delayed(func_prepro)(i, row, lock, arrays_dict) for i, row in self.df_assets.iterrows())
-			
-			arrays_dict = dict(arrays_dict)
-
-			for key, arrays in arrays_dict.items():
-				try:
-					arrays_dict[key] = np.concatenate(arrays, axis=0)
-				except:
-					pass
-					
-			with open(os.path.join(self.path_model, 'prepro.json'), 'wb') as file:
-				pickle.dump(arrays_dict, file)
-		
 		sys.exit()
 		
 		optuna.logging.get_logger("optuna").addHandler(logging.StreamHandler(sys.stdout))
@@ -329,59 +306,8 @@ class regression(Base):
 					print('Waiting for DB creation')
 					time.sleep(60)
 		
-		manager = multiprocessing.Manager()
-		lock = manager.Lock()
-		
-		arrays_dict = manager.dict({'x_train': [],
-					  'x_test': [],
-					  'y_train': [],
-					  'y_test': [],
-					  'n_train': [],
-					  'n_test': [],
-					  'scaler_p': [],
-					  'scaler_v': [],
-					  'scaler_r': [],
-					  'scaler_nb': []})
-					  
-		def func_prepro(i, row, lock, arrays_dict):
+		arrays_dict = self._cached_panel()
 
-			with lock:
-				self.to_process = self.df_assets.loc[i]
-				self.load_data()
-				df_data = self.df_data.copy()
-				df_ohlcv = self.df_ohlcv.copy()
-				to_process = self.to_process.copy()
-			
-			data, ohlcv, n_interval, scaler_p, scaler_v, scaler_r, scaler_nb = rprepro().preprocessing(df_data=df_data, df_ohlcv=df_ohlcv, new_var=to_process['1min'])
-
-			x_train, x_test, y_train, y_test = train_test_split(ohlcv, data, test_size=0.3, shuffle=False)
-			_, _, n_train, n_test = train_test_split(ohlcv, n_interval, test_size=0.3, shuffle=False)
-			
-			with lock:
-				for key in dict(arrays_dict):
-						
-					updated_list = arrays_dict[key]
-					updated_list.append(locals()[key])
-					arrays_dict[key] = updated_list
-
-		try: 
-			with open(os.path.join(self.path_model, 'prepro.json'), 'rb') as file:
-				pickle.load(file)
-	
-		except:
-			Parallel(n_jobs=-1)(delayed(func_prepro)(i, row, lock, arrays_dict) for i, row in self.df_assets.iterrows())
-			
-			arrays_dict = dict(arrays_dict)
-
-			for key, arrays in arrays_dict.items():
-				try:
-					arrays_dict[key] = np.concatenate(arrays, axis=0)
-				except:
-					pass
-					
-			with open(os.path.join(self.path_model, 'prepro.json'), 'wb') as file:
-				pickle.dump(arrays_dict, file)
-		
 		print('Starting BA')
 		
 		def objective(trial):

@@ -114,57 +114,30 @@ class PivotPoints():
 			
 			return df
 		
-		def compute_metrics(A, B):
-			# A : (n_intervalles, 2)
-			# B : (n_valeurs,)
-			B = B.dropna()
-			B = B.to_numpy()
-			
-			# Pour chaque valeur de B, vérifier si elle est dans AU MOINS un intervalle de A
-			is_in_interval = np.array([
-				np.any((b >= A[:, 0]) & (b <= A[:, 1]))
-				for b in B
-			])
-			
-			TP = np.sum(is_in_interval)          # B bien prédit (dans un intervalle)
-			FP = len(B) - TP #np.sum(~is_in_interval)         # B prédit mais pas dans un intervalle
-			
-			# Pour chaque intervalle de A, vérifier s'il contient AU MOINS une valeur de B
-			interval_covered = np.array([
-				np.any((B >= a[0]) & (B <= a[1]))
-				for a in A
-			])
-			
-			FN = np.sum(~interval_covered)       # Intervalles sans valeur détectée
+		# Match all observed intervals once, reusing the row indices for every horizon.
+		times = pd.Index(self.df_ohlcv["Local Time"])
+		if not times.is_unique:
+			raise ValueError("Duplicate OHLCV timestamps")
+		positions = times.get_indexer(self.df_data["index"])
+		valid = positions >= 0
+		bounds = self.df_data.loc[valid, ["price_min", "price_max"]].to_numpy(float)
+		pos = positions[valid]
+		n = len(times)
 
-			# Calcul des métriques
-			precision = TP / (TP + FP) if (TP + FP) > 0 else 0.0
-			recall = TP / (TP + FN) if (TP + FN) > 0 else 0.0
-			f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
-
-			return precision, recall, f1
-		
 		def launch():
 			test = self.df_ohlcv.copy()
-			test['precision'] = 0.0
-			test['recall'] = 0.0
-			test['F1'] = 0.0
-
-			for i, row in test.iterrows():
-				tmp = self.df_data.loc[self.df_data['index'] == row['Local Time'], ['price_min','price_max']].to_numpy()
-				
-				try:
-					p, r, f = compute_metrics(tmp, row[['Pivot','R1','S1','R2','S2','R3','S3']].T)
-				except:
-					p, r, f = np.nan, np.nan, np.nan
-				
-				test.loc[test['Local Time'] == row['Local Time'], 'precision'] = p
-				test.loc[test['Local Time'] == row['Local Time'], 'recall'] = r
-				test.loc[test['Local Time'] == row['Local Time'], 'F1'] = f
-				
+			points = test[["Pivot","R1","S1","R2","S2","R3","S3"]].to_numpy(float)
+			matches = (points[pos] >= bounds[:, :1]) & (points[pos] <= bounds[:, 1:])
+			covered = np.zeros_like(points, dtype=bool)
+			np.logical_or.at(covered, pos, matches)
+			tp = covered.sum(axis=1)
+			fn = np.bincount(pos[~matches.any(axis=1)], minlength=n)
+			test["precision"] = tp / np.maximum(1, np.isfinite(points).sum(axis=1))
+			test["recall"] = tp / np.maximum(1, tp + fn)
+			test["F1"] = 2 * tp / np.maximum(1, np.isfinite(points).sum(axis=1) + tp + fn)
+			test.loc[np.bincount(pos, minlength=n) == 0, ["precision", "recall", "F1"]] = np.nan
 			return test
-		
-		
+
 		for w in [1, 3, 5, 10, 15, 30]:
 			self.df_ohlcv = pivots(self.df_ohlcv, w)
 			t = launch()

@@ -33,19 +33,31 @@ def samples(bars, labels, radius):
     values = bars[["Open", "High", "Low", "Close", "Volume"]].bfill(axis=1).to_numpy(float)
     groups = labels.sort_values("size", ascending=False, kind="stable").groupby("index")
     top = groups.head(10).sort_values("price_min", kind="stable")
-    for t, group in top.groupby("index"):
-        if t not in bars.index or (i := bars.index.get_loc(t)) < 99:
-            continue
-        x = values[i-99:i+1].copy()
-        low = x[-1, 0] - radius
-        x[:, :4] = (x[:, :4] - low) / (2 * radius)
-        v = x[:, 4]
-        x[:, 4] = (v - v.min()) / (np.ptp(v) or 1)
-        y = np.zeros((10, 2))
-        y[-len(group):] = (group[["price_min", "price_max"]].to_numpy() - low) / (2 * radius)
-        if not (np.isfinite(x).all() and np.isfinite(y).all()):
-            raise ValueError(f"Nonfinite sample at {t}")
-        yield t, x, y, low, 2 * radius, len(group)
+    top = top.sort_values("index", kind="stable")
+    times, counts = np.unique(top["index"].to_numpy(), return_counts=True)
+    positions = bars.index.get_indexer(times)
+    valid = positions >= 99
+    if not valid.any():
+        return
+    windows = np.lib.stride_tricks.sliding_window_view(values, 100, axis=0).swapaxes(1, 2)
+    x = windows[positions[valid] - 99]
+    low = x[:, -1, 0] - radius
+    width = 2 * radius
+    x[:, :, :4] -= low[:, None, None]
+    x[:, :, :4] /= width
+    volume = x[:, :, 4]
+    volume -= volume.min(axis=1, keepdims=True)
+    span = volume.max(axis=1, keepdims=True)
+    volume /= np.where(span == 0, 1, span)
+    rows = np.repeat(np.arange(valid.sum()), counts[valid])
+    slots = 10 - np.repeat(counts[valid].cumsum(), counts[valid]) + np.arange(len(rows))
+    bounds = top[["price_min", "price_max"]].to_numpy(float)[np.repeat(valid, counts)]
+    y = np.zeros((len(x), 10, 2))
+    y[rows, slots] = (bounds - low[rows, None]) / width
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise ValueError("Nonfinite OHLCV or zone bounds")
+    for t, xx, yy, base, count in zip(bars.index[positions[valid]], x, y, low, counts[valid]):
+        yield t, xx, yy, base, width, count
 
 
 def load(args):
@@ -64,7 +76,8 @@ def load(args):
             labels = labels[labels.err.isin([0, 1])]
         elif not args.allow_missing_err:
             raise ValueError(f"{path.name} lacks err. Review before using --allow-missing-err")
-        rows.extend((isin, *r) for r in samples(bars, labels, asset["1min"]))
+        rows.extend((isin, t, x.astype("float32"), y.astype("float32"), low, width, count)
+                    for t, x, y, low, width, count in samples(bars, labels, asset["1min"]))
     if not rows or set(args.asset or []) - {r[0] for r in rows}:
         raise ValueError("No matched samples for one or more requested assets")
     return list(zip(*rows)), filters
@@ -74,6 +87,7 @@ def run(args):
     (assets, times, inputs, targets, lows, widths, counts), filters = load(args)
     meta = pd.DataFrame(dict(asset=assets, time=times, low=lows, width=widths, count=counts))
     x, y = np.asarray(inputs, "float32"), np.asarray(targets, "float32")
+    del inputs, targets
     plan = list(folds(times, args.train, args.valid, args.test, args.rolling))
     print(f"Available folds: {len(plan)}", flush=True)
     if args.fold is not None and not 1 <= args.fold <= len(plan):
@@ -111,7 +125,7 @@ def run(args):
                                   for idx in parts]
             params = dict(num_units_CNN=4, num_units_GRU=4, num_units_output_bloc=8,
                           num_units_concat=8, dim_ff=8, num_heads=2)
-        model = ANN_model().model_build(x.shape[1:], **params)
+        model = ANN_model().model_build(x.shape[1:], steps_per_execution=args.steps_per_execution, **params)
         weights = folder / "best.weights.h5"
         history = model.fit(x[train], {"bounds": y[train]},
                             validation_data=(x[valid], {"bounds": y[valid]}),
@@ -154,6 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--asset", action="append")
     parser.add_argument("--fold", type=int, help="Run one fold, numbered from 1")
     parser.add_argument("--array-id", type=int, help="SLURM array job ID for grouping results")
+    parser.add_argument("--steps-per-execution", type=int, default=1)
     parser.add_argument("--patience", type=int, default=5)
     for flag in ("rolling", "allow-missing-err", "plan-only", "smoke"):
         parser.add_argument("--" + flag, action="store_true")

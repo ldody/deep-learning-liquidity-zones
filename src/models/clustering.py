@@ -49,7 +49,7 @@ class HDBSCAN_model():
 		"""
 		self.tick = tick
 	
-	def model_build(self):
+	def model_build(self, precomputed=False):
 		"""
 		Building and compiling HDBSCAN model.
 		
@@ -62,11 +62,22 @@ class HDBSCAN_model():
 		model = hdbscan.HDBSCAN(min_cluster_size=3, 
 							min_samples=2, 
 							gen_min_span_tree=True, 
-							metric=self.custom_metric, 
+							metric="precomputed" if precomputed else self.custom_metric,
 							max_cluster_size=0, )
 							
 		return model
 		
+	def distances(self, values):
+		"""Vectorized legacy distance, including its nonzero diagonal."""
+		# Preserve custom_metric exactly. Callers provide price, side, smoothed size.
+		# The original metric uses column 2 for inequality and column 1 for magnitude.
+		price, size, side = np.asarray(values, dtype=float).T
+		gap = np.abs(np.subtract.outer(price, price))
+		gap[gap <= self.tick] = 0
+		gap /= self.tick
+		volume = np.abs(np.subtract.outer(size, size)) + 1
+		return np.sqrt(gap**2 + 100000 * np.not_equal.outer(side, side) + 10 * volume**2)
+
 	def custom_metric(self, p, q):
 		"""
 		Customized distance metric.

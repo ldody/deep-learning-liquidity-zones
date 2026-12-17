@@ -38,7 +38,7 @@ Both algorithms identify dense groups and can leave isolated levels unassigned. 
 
 ### What changes between the reference and the grid
 
-The reference uses the original custom distance. It treats price differences of at most one tick as zero, adds 100,000 to the squared distance for opposite sides and uses ten times the square of one plus the absolute smoothed-size difference. Even identical points have a positive distance under this formula.
+The reference preserves the original column order for reproducibility. The caller supplies price, side and smoothed size. The original distance function reads the last two fields in reverse. It treats price differences of at most one tick as zero, adds 100,000 to the squared distance for unequal smoothed sizes and uses ten times the square of one plus the absolute side difference. Even identical points have a positive distance. Interpret this as a historical specification. Investigate the effect of correcting the column order in a separate experiment before attributing differences solely to the clustering algorithm.
 
 The twelve alternatives use Euclidean distance on three transformed coordinates.
 
@@ -162,3 +162,28 @@ sbatch slurm/cluster_walk_forward.bash 123456 39
 ## 6. Handoff to ANN training
 
 The comparison CSVs contain diagnostics only. To use an alternative in [walk-forward training](WALK_FORWARD.md), first export cluster memberships, remove replicated observations from volume totals, construct lower and upper price bounds, apply consistent [postprocessing](src/models/clustering_postprocessing.py) and rank zones by size. Store each fold and configuration separately. Verify matching timestamps and label provenance before training. The current ANN loader reads the original LOB results and cannot automatically switch to a comparison candidate.
+
+## 7. Global analysis across the array
+
+Open report.html in the new walk_forward_TIMESTAMP folder. The updated selection job automatically generates the report. To analyze an existing completed array, deploy src/models/cluster_report.py, src/models/cluster_walk_forward.py and slurm/cluster_walk_forward.bash alongside the existing scripts. Run from the server project root. Replace 123456 with the clustering array ID and 39 with the number of input files submitted.
+
+    sbatch slurm/cluster_walk_forward.bash 123456 39
+
+For a short experiment without enough sessions for walk-forward selection, request only descriptive analysis.
+
+    sbatch slurm/cluster_walk_forward.bash 123456 39 --descriptive-only
+
+Each invocation creates a fresh directory. Snapshot CSVs are reused. Keep experiments with different job IDs separate. The HTML file is self-contained and can be downloaded alone. Look for its path in LOB_walk_forward_JOB.out.
+
+| File | Interpretation |
+|---|---|
+| input_audit.csv | Source, dates, available minutes and skips for each task |
+| global_settings.csv | Full-sample descriptive ranking, equal weight per asset, including mean rank, dispersion, number of top finishes including ties and assets beating the reference |
+| settings_by_asset.csv and settings_by_day.csv | Variation across instruments and dates |
+| family_leaders.csv | Best observed configuration in each family, with the original reference separate |
+| matched_strategies.csv and matched_days.csv | Held-out comparison with original HDBSCAN on dates and assets shared by every strategy |
+| fixed_settings_test.csv and fixed_settings_days.csv | Exploratory results for each fixed parameter combination on those same test observations |
+| selection_frequency.csv and fold_scores.csv | Choice frequencies and held-out performance per fold |
+| strategies_by_asset.csv | Held-out strategy averages for each asset |
+
+Use matched_strategies.csv for the main walk-forward comparison. Unlike the original summary.csv it excludes any unmatched final date. Test rankings should never be used to retune the same experiment. The current diagnostics do not include price bounds, crossings or executions.

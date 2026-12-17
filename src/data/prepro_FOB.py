@@ -126,9 +126,10 @@ class FOBPreprocessor:
 		self.FOB['initial_index'] = self.FOB.index
 		self.FOB = pd.concat([self.FOB[mask], self.FOB[~mask]], ignore_index=True)
 		
-		self.FOB['previous_price'] = self.FOB.groupby('order_id')['order_price'].shift(1)
-		self.FOB['previous_size'] = self.FOB.groupby('order_id')['order_size'].shift(1)
-		
+		self.FOB[["previous_price", "previous_size"]] = (
+			self.FOB.groupby("order_id", sort=False)[["order_price", "order_size"]].shift(1)
+		)
+
 		self.FOB = self.FOB.sort_values('initial_index').set_index('initial_index')
 		self.FOB.name = None
 
@@ -150,15 +151,13 @@ class FOBPreprocessor:
 		Raises:
 			None: This method does not raise error.
 		"""
-		resample_df = data.copy()
-		
-		resample_df = resample_df[['event_time_cet', 'order_side'] + [price, size]]
+		resample_df = data[['event_time_cet', 'order_side', price, size]].copy()
 		
 		if to_add == False:
 			resample_df[size] *= -1
 
 		resample_df.set_index('event_time_cet', inplace=True)
-		resample_df = resample_df.groupby(['order_side', price]).resample(self.resampling_unit).sum()[size].to_frame()
+		resample_df = resample_df.groupby(['order_side', price])[size].resample(self.resampling_unit).sum().to_frame()
 
 		resample_df = resample_df[~resample_df.isna().any(axis=1)]
 		resample_df = resample_df.reset_index().groupby(['event_time_cet', 'order_side', price], as_index=False).last()
@@ -192,44 +191,41 @@ class FOBPreprocessor:
 		LOB_sub = self.resample_FOB_LOB(data=data, price='previous_price', size='previous_size', to_add=False)
 		resamp_FOB_LOB = pd.concat([LOB_add, LOB_sub], ignore_index=True).groupby(['event_time_cet', 'side', 'price'], as_index=False).sum()
 		
-		time = resamp_FOB_LOB['event_time_cet'].sort_values().unique().tolist()
+		time = list(pd.DatetimeIndex(resamp_FOB_LOB['event_time_cet'].unique()).sort_values())
 		lentime = len(time)
 
 		self.LOB = pd.DataFrame(columns=['price', 'size', 'side'])
 		
-		if self.filename_tmp in os.listdir(self.processed_path):
-			self.LOB = pd.read_parquet(os.path.join(self.processed_path, self.filename_tmp))
+		checkpoint = os.path.join(self.processed_path_LOB, self.filename_tmp)
+		if os.path.isfile(checkpoint):
+			self.LOB = pd.read_parquet(checkpoint)
 			self.LOB.index = pd.to_datetime(self.LOB.index)
 			ls_t = pd.to_datetime(self.LOB.index.unique().tolist())
 			
+			last_t = None
 			for t in reversed(ls_t):
 				if t in time:
 					last_t = t
 					break
 					
+			if last_t is None:
+				raise ValueError("No matching snapshot in LOB checkpoint")
 			time = [x for x in time if x > last_t]
 			
 			if not time:
-				print(f'{self.isin} already processed in {self.file}')
+				self.save_LOB(state='def')
 				return 0
 				
-			self.LOB = self.LOB.loc[last_t]
-			
-		else:
-			ls_t = False
-	
+			self.LOB = self.LOB.loc[[last_t]]
+
+		pending = []
+		remaining = {t: i for i, t in enumerate(time)}
 		for t, block in resamp_FOB_LOB.groupby('event_time_cet'):
-			
-			if ls_t != False:
-				if t in ls_t:
-					print('t in ls_t')
-					continue
-			else:
-				pass
-			
-			if time.index(pd.to_datetime(t)) % 100 == 0:
-				print(f'{time.index(pd.to_datetime(t))} / {lentime}')
-			
+			if t not in remaining:
+				continue
+			if remaining[t] % 100 == 0:
+				print(f'{remaining[t]} / {lentime}')
+
 			tmp = block[['price', 'size', 'side']]
 
 			self.LOB = self.LOB.reset_index(drop=True)
@@ -238,7 +234,10 @@ class FOBPreprocessor:
 			self.LOB = self.LOB[self.LOB['size'] != 0]
 			self.LOB.index = pd.Index([t] * len(self.LOB))
 			
-			self.save_LOB(state='tmp')
+			pending.append(self.LOB)
+			if len(pending) >= 64 or t == time[-1]:
+				self.save_LOB(state='tmp', snapshots=pd.concat(pending))
+				pending.clear()
 		
 		self.save_LOB(state='def')
 		
@@ -272,7 +271,7 @@ class FOBPreprocessor:
 		
 		write(os.path.join(self.processed_path_FO, self.filename_zip), self.FO, compression='GZIP', append=False)
 		
-	def save_LOB(self, state: str = 'tmp'):
+	def save_LOB(self, state: str = 'tmp', snapshots=None):
 		"""
 		Save LOB as tmp or final csv file.
 		
@@ -292,11 +291,10 @@ class FOBPreprocessor:
 			None: This method does not raise error.
 		"""
 		if state == 'tmp':
-			if self.filename_tmp not in os.listdir(self.processed_path_LOB):
-				write(os.path.join(self.processed_path_LOB, self.filename_tmp), self.LOB, compression='GZIP', append=False)
-			else:
-				write(os.path.join(self.processed_path_LOB, self.filename_tmp), self.LOB, compression='GZIP', append=True)
-				
+			path = os.path.join(self.processed_path_LOB, self.filename_tmp)
+			write(path, self.LOB if snapshots is None else snapshots,
+				  compression="GZIP", append=os.path.isfile(path))
+
 		if state == 'def':			
 			os.rename(os.path.join(self.processed_path_LOB, self.filename_tmp), os.path.join(self.processed_path_LOB, self.filename_zip))
 	

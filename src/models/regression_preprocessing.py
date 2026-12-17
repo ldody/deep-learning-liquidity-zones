@@ -58,18 +58,14 @@ class RegressionPreprocess(Base):
 		self.var = new_var
 		df_data = df_data.loc[df_data['rank_size'] <= 10, ['index', 'price_min', 'price_max', 'rank_size']]
 		
-		def fill_lines(group):
-			missing_lines = self.n_pred - len(group)
-			if missing_lines > 0:
-				additional_lines = pd.DataFrame({
-					'index': [group['index'].iloc[0]] * missing_lines
-				})
-				additional_lines[['price_min', 'price_max', 'rank_size']] = 0
-				return pd.concat([group, additional_lines], ignore_index=True).sort_values(['price_min'], ascending=True)
-				
-			return group.sort_values(['price_min'], ascending=True)
-		
-		df_data = df_data.groupby('index', group_keys=False).apply(fill_lines)
+		# Pad the whole panel in one allocation, retaining original order for price ties.
+		counts = df_data.groupby("index").size()
+		missing = self.n_pred - counts
+		if (missing < 0).any():
+			raise ValueError("More target intervals than prediction slots")
+		padding = pd.DataFrame({"index": counts.index.repeat(missing),
+								"price_min": 0, "price_max": 0, "rank_size": 0})
+		df_data = pd.concat([df_data, padding], ignore_index=True).sort_values(["index", "price_min"])
 		df_ohlcv['Volume'] = df_ohlcv['Volume'].fillna(0)
 		df_ohlcv['Close'] = df_ohlcv['Close'].ffill()
 		df_ohlcv = df_ohlcv.bfill(axis=1)
@@ -87,87 +83,52 @@ class RegressionPreprocess(Base):
 		'''
 		Preparing the sequences.
 		'''
-		sequences_ohlcv = []
-		
-		for i in range(len(df_ohlcv) - window_size + 1):
-			sequences_ohlcv.append(df_ohlcv.to_numpy()[i : i + window_size])
-		
-		sequences_ohlcv = np.array(sequences_ohlcv)
-		
-		sequences_data = []
-		sequences_n_interval = []
-		index_todelete = []
-		index_tokeep = []
-		
-		for i, t in enumerate([date[-1,0] for date in sequences_ohlcv]):
-			
-			if len(df_data[df_data['index'] == t]) == 0:
-				index_todelete.append(i)
-				continue
-			
-			else: 
-				index_tokeep.append(t)
+		# Convert once, then match window endpoints to the already padded labels.
+		values = df_ohlcv.to_numpy()
+		if len(values) < window_size:
+			raise ValueError("Not enough OHLCV rows for one window")
+		windows = np.lib.stride_tricks.sliding_window_view(values, window_size, axis=0).swapaxes(1, 2)
+		groups = df_data.groupby("index", sort=False)
+		counts = groups.size()
+		if not counts.eq(self.n_pred).all():
+			raise ValueError("Expected padded labels at each timestamp")
+		times = pd.DatetimeIndex(windows[:, -1, 0])
+		pos = counts.index.get_indexer(times)
+		valid = pos >= 0
+		if not valid.any():
+			raise ValueError("No timestamps match between labels and OHLCV")
+		targets = df_data.to_numpy().reshape(-1, self.n_pred, df_data.shape[1])
+		indices = pos[valid]
+		return (windows[valid], targets[indices], groups.rank_size.max().to_numpy(float)[indices],
+				times[valid].tolist())
 
-			sequences_data.append(df_data[df_data['index'] == t].to_numpy())
-			sequences_n_interval.append(float(df_data.loc[df_data['index'] == t, 'rank_size'].max()))
-		
-		sequences_ohlcv = np.delete(sequences_ohlcv, index_todelete, axis=0)
-		
-		try:
-			sequences_data = np.array(sequences_data)
-		except:
-			print('ERROR !!!!!', len(sequences_data))
-			sys.exit()
-			
-			
-		sequences_n_interval = np.array(sequences_n_interval)
-		
-		return sequences_ohlcv, sequences_data, sequences_n_interval, index_tokeep
-		
 	def scaling(self, ohlcv, data):
-		'''
-		Scaling data.
-		'''
-		ls_scaler_price = []
-		ls_scaler_volume = []
-		
-		scaled_ohlcv = []
-		scaled_data = []
-		
-		scaler_rank = MinMaxScaler(feature_range=(0, 1)).fit(np.array([1,self.n_pred]).reshape(-1,1))
-		scaler_nb = MinMaxScaler(feature_range=(0, 1)).fit(np.array([0,self.n_pred]).reshape(-1,1))
-		
-		for seq_ohlcv, seq_data in zip(ohlcv, data):
-			scaler_price = MinMaxScaler(feature_range=(0, 1))
-			scaler_volume = MinMaxScaler(feature_range=(0, 1))
-			
-			price_offset = np.full(3, seq_ohlcv[-1,1])
-			price_offset[0] += self.var
-			price_offset[1] -= self.var
-			
-			scaler_price.fit(price_offset.reshape(-1, 1))
-			scaler_volume.fit(seq_ohlcv[:,5].reshape(-1, 1))
-			
-			ls_scaler_price.append(scaler_price)
-			ls_scaler_volume.append(scaler_volume)
-			
-			scaled_seq_ohlcv = np.empty_like(seq_ohlcv)
-			scaled_seq_data = np.empty_like(seq_data)		
-			
-			for col in range(1,5):
-				scaled_seq_ohlcv[:,col] = scaler_price.transform(seq_ohlcv[:,col].reshape(-1,1)).squeeze()
-				
-			scaled_seq_ohlcv[:,5] = scaler_volume.transform(seq_ohlcv[:,5].reshape(-1,1)).squeeze()
-			
-			for col in range(1,3):
-				scaled_seq_data[:,col] = scaler_price.transform(seq_data[:,col].reshape(-1,1)).squeeze()
-				
-			scaled_seq_data[:,3] = scaler_rank.transform(seq_data[:,3].reshape(-1,1)).squeeze()
-			
-			scaled_ohlcv.append(scaled_seq_ohlcv)
-			scaled_data.append(scaled_seq_data)
-			
-		scaled_ohlcv = np.array(scaled_ohlcv, dtype=np.float32)[:,:,1:]
-		scaled_data = np.array(scaled_data, dtype=np.float32)[:,:,1:]
-		
-		return scaled_ohlcv, scaled_data, ls_scaler_price, ls_scaler_volume, scaler_rank, scaler_nb
+		"""
+		Scale all windows in bulk while retaining the per-window inverse transforms.
+		"""
+		x = ohlcv[:, :, 1:].astype(float)
+		y = data[:, :, 1:].astype(float)
+		anchor = x[:, -1, 0]
+		prices = MinMaxScaler().fit(np.stack([anchor+self.var, anchor-self.var, anchor]))
+		volumes = MinMaxScaler().fit(x[:, :, 4].T)
+		rank = MinMaxScaler().fit([[1], [self.n_pred]])
+		number = MinMaxScaler().fit([[0], [self.n_pred]])
+		for block in (x[:, :, :4], y[:, :, :2]):
+			block *= prices.scale_[:, None, None]
+			block += prices.min_[:, None, None]
+		x[:, :, 4] = volumes.transform(x[:, :, 4].T).T
+		y[:, :, 2] = y[:, :, 2] * rank.scale_[0] + rank.min_[0]
+
+		def split_scalers(batch):
+			from copy import copy
+			result = []
+			for i in range(batch.n_features_in_):
+				scaler = copy(batch)
+				scaler.n_features_in_ = 1
+				for field in ("scale_", "min_", "data_min_", "data_max_", "data_range_"):
+					setattr(scaler, field, getattr(batch, field)[i:i+1])
+				result.append(scaler)
+			return result
+
+		return (x.astype(np.float32), y.astype(np.float32), split_scalers(prices),
+				split_scalers(volumes), rank, number)

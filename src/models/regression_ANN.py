@@ -69,26 +69,10 @@ class ANN_model():
 		def force_loc_9_2_to_one(x):
 			# x: (batch_size, 10, 2)
 			# Créer un tensor identique à x
-			x_new = tf.identity(x)
-			
-			# Extraire x[:,9,2]
-			values = x_new[:,9,1]
-			
-			# Condition: si > 1
-			condition = values > 1.0
-			
-			# Remplacer par 1 si condition vraie, sinon garder la valeur originale
-			updated_values = tf.where(condition, tf.ones_like(values), values)
-			
-			# Mettre à jour x_new[:,9,2] = 1
-			# Pour cela on utilise tensor_scatter_nd_update
-			indices = tf.stack([tf.range(tf.shape(x)[0]), 
-								tf.fill([tf.shape(x)[0]], timesteps-1), 
-								tf.fill([tf.shape(x)[0]], 1)], axis=1)
-			
-			x_new = tf.tensor_scatter_nd_update(x_new, indices, updated_values)
-			return x_new
-		
+			# Bound only the final upper endpoint; avoid per-row scatter indices.
+			last = tf.stack([x[:, -1, 0], tf.minimum(x[:, -1, 1], 1.)], axis=1)
+			return tf.concat([x[:, :-1], last[:, None]], axis=1)
+
 		# === 1. Transformer Block ===
 		def transformer_block(inputs, num_heads=4, dim_ff=128, dropout_rate=0.1, **kwargs):
 			"""Transformer Encoder Block"""
@@ -156,7 +140,7 @@ class ANN_model():
 							   )
 		
 		
-		model.compile(optimizer="adam", 
+		model.compile(optimizer="adam", steps_per_execution=kwargs.get("steps_per_execution", 1),
 					  loss={"bounds": bounds_loss
 					  },
 					  metrics={"bounds": [recall_surface_metric, precision_surface_metric, F1_score, overlap_metric]
@@ -168,11 +152,10 @@ class ANN_model():
 	
 @tf.function	
 def bounds_loss(y_true, y_pred):
-	return (recall_surface_metric(y_true, y_pred) * 2  + 
-			precision_surface_metric(y_true, y_pred) * 2 + 
-			F1_score(y_true, y_pred) +
-			overlap_metric(y_true, y_pred)
-			)
+	# Keep the original gradient accumulation order for reproducible training.
+	return (2 * recall_surface_metric(y_true, y_pred)
+			+ 2 * precision_surface_metric(y_true, y_pred)
+			+ F1_score(y_true, y_pred) + overlap_metric(y_true, y_pred))
 
 @tf.function	
 def surface_intersection(p_min, p_max, t_min, t_max):
@@ -217,7 +200,7 @@ def F1_score(y_true, y_pred):
 	r = 1 - recall_surface_metric(y_true, y_pred)
 	p = 1 - precision_surface_metric(y_true, y_pred)
 
-	F1 = (2 * r * p) / (r + p)
+	F1 = (2 * r * p) / tf.where(r + p == 0., tf.ones_like(r), r + p)
 	return 1 - F1
 
 @tf.function

@@ -177,9 +177,9 @@ class ohlcv_bid_ask():
 			spread = float(self.merged_df.loc[t, "ask"] - self.merged_df.loc[t, "bid"])
 			zones = []
 
-			for _, row in grp.iterrows():
-				low = float(min(row["lower_bound"], row["upper_bound"]))
-				high = float(max(row["lower_bound"], row["upper_bound"]))
+			for lower, upper in grp[["lower_bound", "upper_bound"]].to_numpy():
+				low = float(min(lower, upper))
+				high = float(max(lower, upper))
 				width = high - low
 
 				# drop micro-zones narrower than min_width
@@ -236,55 +236,28 @@ class ohlcv_bid_ask():
 		rows = []
 		common_times = sorted(set(self.merged_df.index) & set(self.zones_by_time.keys()))
 
-		for t in common_times:
-			pos = self.merged_df.index.get_loc(t)
-			if pos + self.horizon_steps >= len(self.merged_df.index):
+		decision = self.merged_df["mid"].to_numpy(float)
+		mid = ((self.merged_df["bid"] + self.merged_df["ask"]) / 2).to_numpy(float)
+		volume = next((self.merged_df[c].to_numpy(float) for c in ("Volume", "volume", "VOL", "vol")
+					   if c in self.merged_df), None)
+		for t, pos in zip(common_times, self.merged_df.index.get_indexer(common_times)):
+			if pos + self.horizon_steps >= len(mid):
 				continue
-
-			decision_mid = float(self.merged_df.iloc[pos]["mid"])
-			future = self.merged_df.iloc[pos + 1 : pos + 1 + self.horizon_steps].copy()
-			future["mid"] = (future["bid"] + future["ask"]) / 2.0
-
-			zones_all = self.zones_by_time.get(t, [])
-			zones = self._filter_zones_for_side(zones_all, decision_mid, side)
+			decision_mid = float(decision[pos])
+			zones = self._filter_zones_for_side(self.zones_by_time[t], decision_mid, side)
 			if not zones:
-				# no relevant zones for this side at this time
 				continue
-
-			# ---------- Strategy 1: Immediate ----------
+			span = slice(pos+1, pos+1+self.horizon_steps)
+			future = mid[span]
 			exec_immediate = decision_mid
-
-			# ---------- Strategy 2: Random ----------
-			rand_idx = self.rng.integers(0, len(future))
-			exec_random = float(future["mid"].iloc[rand_idx])
-
-			# ---------- Strategy 3: Liquidity-aware ----------
-			exec_liq = None
-			for _, row in future.iterrows():
-				m = float(row["mid"])
-				hit = any((m >= low) and (m <= high) for (low, high) in zones)
-				if hit:
-					exec_liq = m
-					break
-
-			if exec_liq is None:
-				exec_liq = float(future["mid"].iloc[-1])
-
-			# ---------- Strategy 4: VWAP ----------
-			# try to use volume column if present, else simple mean
-			volume_col = None
-			for cand in ["Volume", "volume", "VOL", "vol"]:
-				if cand in future.columns:
-					volume_col = cand
-					break
-
-			if volume_col is not None and future[volume_col].sum() > 0:
-				exec_vwap = float((future["mid"] * future[volume_col]).sum() /
-								  future[volume_col].sum())
-			else:
-				exec_vwap = float(future["mid"].mean())
-
-			final_mid = float(future["mid"].iloc[-1])
+			exec_random = float(future[self.rng.integers(0, len(future))])
+			low, high = np.asarray(zones).T
+			hits = ((future[:, None] >= low) & (future[:, None] <= high)).any(axis=1)
+			final_mid = float(future[-1])
+			exec_liq = float(future[hits.argmax()]) if hits.any() else final_mid
+			total = np.nansum(volume[span]) if volume is not None else 0
+			exec_vwap = (float(np.nansum(future * volume[span]) / total)
+						 if total > 0 else float(np.nanmean(future)))
 
 			rows.append({
 				"timestamp": t,

@@ -152,10 +152,11 @@ class clustering(Base):
 			
 			data_scaled = chunk.copy()[['price','smoothed_size','side']]
 
-			clusterer = HDBSCAN_model(self.row['Tick_step']).model_build()
+			legacy = HDBSCAN_model(self.row['Tick_step'])
+			clusterer = legacy.model_build(precomputed=True)
 			
 			try:
-				clusterer.fit(data_scaled[['price','side','smoothed_size']])
+				clusterer.fit(legacy.distances(data_scaled[['price','side','smoothed_size']]))
 				
 				st, p = HDBSCAN_model.evaluation.anova(data_scaled[['price']], clusterer.labels_)
 				stat.append(st)

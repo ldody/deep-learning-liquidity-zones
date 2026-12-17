@@ -9,6 +9,51 @@ from tqdm import tqdm, tqdm_pandas
 import ta
 
 
+def first_crossings(bars, zones):
+    """Skip blocks whose extreme price cannot touch the requested zone."""
+    times = pd.DatetimeIndex(bars["Local Time"])
+    if not times.is_monotonic_increasing:
+        raise ValueError("OHLCV timestamps must be ordered")
+    n = len(times)
+    start = times.searchsorted(zones["index"], side="right")
+    found = np.full(len(zones), n, dtype=np.int64)
+    low = bars.Low.to_numpy(float)
+    high = bars.High.to_numpy(float)
+    for side in (1, -1):
+        idx = np.flatnonzero(zones.side.to_numpy() == side)
+        if not len(idx) or not n:
+            continue
+        bound = np.maximum(zones.price_min.to_numpy()[idx], side * zones.price_max.to_numpy()[idx])
+        # Sign both sides so a hit always means value <= threshold.
+        price = side * np.abs(np.where(side * high < low, side * high, low))
+        table = [np.where(np.isnan(price), np.inf, price)]
+        width = 1
+        while width * 2 <= n:
+            prev = table[-1]
+            table.append(np.minimum(prev[:-width], prev[width:]))
+            width *= 2
+        pos = start[idx].copy()
+        for level in reversed(table):
+            valid = np.flatnonzero(pos < len(level))
+            skip = valid[level[pos[valid]] > side * bound[valid]]
+            pos[skip] += width
+            width //= 2
+        found[idx] = np.where(np.isnan(bound), n, pos)
+    return times.append(pd.DatetimeIndex([pd.NaT], tz=times.tz)).take(found)
+
+
+def trading_minutes(starts, ends):
+    """Count elapsed weekday ticks inclusively, matching the old 09:00?17:30 rule."""
+    starts, ends = pd.DatetimeIndex(starts), pd.DatetimeIndex(ends)
+    if ends.isna().all():
+        return np.full(len(ends), np.nan)
+    grid = pd.date_range(starts.min().floor("min"), ends.max(), freq="min")
+    clock = grid.hour * 60 + grid.minute
+    grid = grid[(grid.weekday < 5) & (clock >= 540) & (clock <= 1050)]
+    delta = grid.searchsorted(ends, side="right") - grid.searchsorted(starts) - 1
+    return np.where(ends.isna(), np.nan, delta)
+
+
 class ClusteringAnalysisPreprocess:
 	"""
 	Preprocessing FOB to create LOB.
@@ -57,14 +102,9 @@ class ClusteringAnalysisPreprocess:
 			return clusters
 		
 		
-		clusters['cross_time'] = pd.NaT
-		
-		for i, row in tqdm(clusters.iterrows(), desc='Preprocessing data for clustering analysis', total=len(clusters), ncols=100, mininterval=600):
-			clusters.loc[i, 'cross_time'] = self.cross_detection(row, OHLCV)
-		
-		OHLCV['MACD'] = ta.trend.macd_signal(OHLCV['Close'], window_slow=26, window_fast=12).apply(lambda x: 1 if x > 0 else -1 if x < 0 else 0 if x == 0 else np.nan)
-		
-		clusters['delta'] = clusters.apply(lambda row: self.calc_delta(row['index'], row['cross_time']) if not pd.isna(row['cross_time']) else np.nan, axis=1)
+		clusters['cross_time'] = first_crossings(OHLCV, clusters)
+		OHLCV['MACD'] = np.sign(ta.trend.macd_signal(OHLCV['Close'], window_slow=26, window_fast=12))
+		clusters['delta'] = trading_minutes(clusters['index'], clusters['cross_time'])
 		clusters = clusters.merge(OHLCV[['Local Time','Close','MACD']], left_on='index', right_on='Local Time')
 		clusters['dist'] = abs(clusters['Close'] - clusters[['price_min','price_max']].mean(axis=1))
 		clusters = clusters[(clusters['dist'] != 0) & (clusters['ratio'] <= 1)]

@@ -15,4 +15,4 @@ module load Python/3.10.4-GCCcore-12.2.0
 source .venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 exec .venv/bin/python -u src/models/cluster_walk_forward.py \
-    "results/cluster_comparison/slurm_${1:?array job ID required}" --expected-files "${2:?file count required}"
+    "results/cluster_comparison/slurm_${1:?array job ID required}" --expected-files "${2:?file count required}" "${@:3}"

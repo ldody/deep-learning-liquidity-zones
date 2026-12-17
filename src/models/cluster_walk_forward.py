@@ -22,6 +22,10 @@ def daily_scores(frame):
         raise ValueError("Invalid volume coverage")
     frame["day"] = frame.minute.dt.normalize()
     frame["both_sides"] = frame.sides_scored.eq(2)
+    frame["mixed_minute"] = frame.mixed_side_zones.gt(0)
+    frame["silhouette_both"] = frame.within_side_silhouette.where(frame.both_sides)
+    if "agreement_with_legacy" not in frame:
+        frame["agreement_with_legacy"] = np.nan
     silhouette = frame.within_side_silhouette
     if not silhouette[frame.both_sides].between(-1, 1).all():
         raise ValueError("Invalid two-sided silhouette")
@@ -32,6 +36,8 @@ def daily_scores(frame):
         quality=("quality", "mean"), coverage=("volume_coverage", "mean"),
         zones=("zones", "mean"), noise=("noise_fraction", "mean"),
         both_sides=("both_sides", "mean"), mixed=("mixed_side_zones", "max"),
+        mixed_rate=("mixed_minute", "mean"), ari=("agreement_with_legacy", "mean"),
+        silhouette=("silhouette_both", "mean"),
         minutes=("minute", "size")).reset_index()
 
 
@@ -41,7 +47,7 @@ def load_panel(root, expected=None):
         files = [root / "snapshots.csv"]
     if not files or (expected is not None and len(files) != expected):
         raise ValueError(f"Found {len(files)} completed files, expected {expected or 'at least one'}")
-    panel = []
+    panel, audit = [], []
     grid = None
     for path in files:
         frame = pd.read_csv(path)
@@ -53,10 +59,16 @@ def load_panel(root, expected=None):
         grid = settings
         daily = daily_scores(frame)
         daily["asset"] = frame.source.iloc[0].split("_")[0]
+        skips = path.with_name("skipped.csv")
+        audit.append(dict(asset=daily.asset.iloc[0], source=frame.source.iloc[0],
+                          task=path.parent.name, minutes=frame.minute.nunique(),
+                          skipped=len(pd.read_csv(skips)) if skips.exists() else np.nan,
+                          sessions=daily.day.nunique(), first=daily.day.min(), last=daily.day.max()))
         panel.append(daily)
     panel = pd.concat(panel, ignore_index=True)
     if panel.duplicated(["asset", "day", "setting"]).any():
         raise ValueError("Overlapping input files for one asset")
+    panel.attrs["audit"] = audit
     return panel
 
 
@@ -108,12 +120,21 @@ def main():
     parser.add_argument("--expected-files", type=int)
     parser.add_argument("--train", type=int, default=10)
     parser.add_argument("--valid", type=int, default=2)
+    parser.add_argument("--descriptive-only", action="store_true", help="Report available snapshots without selecting folds")
     args = parser.parse_args()
     panel = load_panel(args.root, args.expected_files)
-    selections, tests, rankings = evaluate(panel, args.train, args.valid)
+    audit = pd.DataFrame(panel.attrs.pop("audit"))
+    if not args.descriptive_only:
+        selections, tests, rankings = evaluate(panel, args.train, args.valid)
     out = args.root / datetime.now().strftime("walk_forward_%Y%m%d_%H%M%S_%f")
     out.mkdir()
-    for name, frame in [("daily", panel), ("selections", selections),
+    from cluster_report import write_report
+    panel.to_csv(out / "daily.csv", index=False)
+    if args.descriptive_only:
+        write_report(out, panel, audit, expected=args.expected_files)
+        print(out / "report.html")
+        return
+    for name, frame in [("selections", selections),
                         ("test_by_asset", tests), ("rankings", rankings)]:
         frame.to_csv(out / f"{name}.csv", index=False)
     summary = tests.groupby(["strategy", "day"])[
@@ -121,6 +142,8 @@ def main():
     summary["test_sessions"] = tests.groupby("strategy").day.nunique()
     summary["folds"] = selections.groupby("strategy").size()
     summary.to_csv(out / "summary.csv")
+    write_report(out, panel, audit, selections, tests, args.expected_files)
+    print(out / "report.html")
     print(out, summary, sep="\n")
 
 

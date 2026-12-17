@@ -7,7 +7,8 @@ import hdbscan
 import numpy as np
 import pandas as pd
 from sklearn.cluster import DBSCAN
-from sklearn.metrics import adjusted_rand_score, silhouette_score
+from scipy.spatial.distance import cdist
+from time import monotonic
 
 from clustering import HDBSCAN_model
 from clustering_preprocessing import ClusteringPreprocess
@@ -15,8 +16,21 @@ from clustering_preprocessing import ClusteringPreprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def agreement(left, right):
+    """Adjusted Rand index for dense integer labels starting at -1 (noise)."""
+    a, b = left.astype(np.int64) + 1, right.astype(np.int64) + 1
+    def pairs(codes):
+        counts = np.bincount(codes)
+        return int(counts @ (counts - 1))
+    joint = pairs(a * (b.max()+1) + b)
+    x, y = pairs(a), pairs(b)
+    total = len(a) * (len(a)-1)
+    denominator = (x+y)*total - 2*x*y
+    return 1.0 if not denominator else 2*(joint*total - x*y)/denominator
+
+
 def candidates(tick):
-    yield "legacy", HDBSCAN_model(tick).model_build()
+    yield "legacy", HDBSCAN_model(tick).model_build(precomputed=True)
     for m in (2, 4):
         for size in (3, 5, 8):
             yield f"hdbscan_size{size}_samples{m}", hdbscan.HDBSCAN(
@@ -25,9 +39,9 @@ def candidates(tick):
             yield f"dbscan_eps{eps}_samples{m}", DBSCAN(eps=eps, min_samples=m)
 
 
-def compare(snapshot, asset):
+def compare(snapshot, asset, preprocessor=None):
     tick = asset["Tick_step"]
-    frame = ClusteringPreprocess().LOB_preprocessing(snapshot.copy(), asset)
+    frame = (preprocessor or ClusteringPreprocess()).LOB_preprocessing(snapshot, asset)
     # Preprocessing appends extra local peaks. Score each original level once.
     levels = frame.drop_duplicates(["price", "side"])
     if len(levels) < 9:
@@ -37,25 +51,40 @@ def compare(snapshot, asset):
     features[:, 0] /= tick
     features[:, 1] *= 100000
     features[:, 2] *= np.sqrt(10)
+    # The same within-side distances are used for all 13 diagnostics.
+    side = levels.side.to_numpy()
+    volumes = levels["size"].to_numpy(float)
+    coords = features[levels.index][:, [0, 2]]
+    distances = cdist(coords, coords)
+    legacy = HDBSCAN_model(tick).distances(raw)
     for key, model in candidates(tick):
-        labels = model.fit_predict(raw if key == "legacy" else features)[levels.index]
+        labels = model.fit_predict(legacy if key == "legacy" else features)[levels.index]
         if key == "legacy":
             reference = labels
         keep = labels >= 0
-        assigned = levels.loc[keep].assign(zone=labels[keep])
-        grouped = assigned.groupby("zone")
-        k = grouped.ngroups
+        zones = np.unique(labels[keep])
+        mixed = np.intersect1d(labels[keep & (side == 1)], labels[keep & (side == -1)])
         scores = []
-        for side in (-1, 1):
-            selected = keep & (levels.side.to_numpy() == side)
-            if 1 < np.unique(labels[selected]).size < selected.sum():
-                scores.append(silhouette_score(features[levels.index][selected][:, [0, 2]],
-                                               labels[selected]))
-        yield dict(setting=key, zones=k, levels=len(levels), noise_fraction=1-keep.mean(),
-                   volume_coverage=assigned["size"].sum()/levels["size"].sum(),
-                   mixed_side_zones=int((grouped.side.nunique() > 1).sum()),
+        for sign in (-1, 1):
+            idx = np.flatnonzero(keep & (side == sign))
+            groups, codes, counts = np.unique(labels[idx], return_inverse=True, return_counts=True)
+            if 1 < len(groups) < len(idx):
+                # Group distance sums. Singletons contribute zero as in sklearn.
+                d = distances[np.ix_(idx, idx)]
+                order = np.argsort(codes)
+                sums = np.add.reduceat(d[:, order], np.r_[0, counts.cumsum()[:-1]], axis=1)
+                own = (np.arange(len(idx)), codes)
+                a = sums[own] / np.maximum(counts[codes] - 1, 1)
+                sums[own] = np.inf
+                b = (sums / counts).min(axis=1)
+                values = np.divide(b-a, np.maximum(a, b), out=np.zeros_like(a),
+                                   where=(counts[codes] > 1) & (np.maximum(a, b) > 0))
+                scores.append(values.mean())
+        yield dict(setting=key, zones=len(zones), levels=len(levels), noise_fraction=1-keep.mean(),
+                   volume_coverage=volumes[keep].sum()/volumes.sum(),
+                   mixed_side_zones=len(mixed),
                    sides_scored=len(scores), within_side_silhouette=np.mean(scores) if scores else np.nan,
-                   agreement_with_legacy=adjusted_rand_score(reference, labels))
+                   agreement_with_legacy=agreement(reference, labels))
 
 
 def run(path, start, end, limit, output=None, per_day=0):
@@ -66,25 +95,32 @@ def run(path, start, end, limit, output=None, per_day=0):
         book = book.set_index("index")
     book = book.loc[(book.index >= pd.Timestamp(start)) &
                     (book.index < pd.Timestamp(end) + pd.Timedelta(days=1))]
-    book = book.between_time("09:00", "17:00").sort_index(kind="stable")
-    rows = []
-    skipped = []
-    previous_day = None
-    for i, (minute, group) in enumerate(book.groupby(book.index.floor("min"))):
-        if limit and i >= limit:
-            break
-        if previous_day != minute.date():
-            previous_day, daily_count = minute.date(), 0
-        if per_day and daily_count >= per_day:
-            continue
-        daily_count += 1
-        last = group.index.max()
-        snap = group.loc[[last]].rename_axis("index").reset_index().drop_duplicates().reset_index(drop=True)
+    book = book.between_time("09:00", "17:00")
+    # Discard older snapshots before sorting the potentially multi-million-row book.
+    timestamps = book.index.unique().sort_values()
+    latest = pd.Series(timestamps, index=timestamps.floor("min")).groupby(level=0).last()
+    keys = latest.index
+    if limit:
+        keys = keys[:limit]
+    if per_day:
+        keys = keys[keys.to_series().groupby(keys.normalize()).cumcount() < per_day]
+    # Apply pilot limits before sorting or copying the individual book levels.
+    book = book.loc[book.index.isin(latest.loc[keys])].rename_axis("index").reset_index()
+    groups = book.drop_duplicates().groupby("index", sort=False)
+    rows, skipped = [], []
+    started = monotonic()
+    preprocessor = ClusteringPreprocess()
+    for i, minute in enumerate(keys, 1):
+        if i == 1 or i % 100 == 0 or i == len(keys):
+            print(f"Snapshot {i}/{len(keys)} ({i/len(keys):.1%}), "
+                  f"{len(skipped)} skipped, {monotonic()-started:.1f}s elapsed", flush=True)
+        last = latest.loc[minute]
+        snap = groups.get_group(last)
         if not {"Buy", "Sell"}.issubset(snap.side):
             skipped.append((minute, "Missing book side"))
             continue
         try:
-            comparison = list(compare(snap, asset))
+            comparison = list(compare(snap, asset, preprocessor))
         except ValueError as exc:
             if str(exc) != "Too few price levels":
                 raise

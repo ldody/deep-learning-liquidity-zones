@@ -158,7 +158,7 @@ class PivotPoints():
 		data, ohlcv, n_interval, scaler_p, scaler_v, scaler_r, scaler_nb = self.prepro.preprocessing(self.df_data, self.df_ohlcv, self.to_process['1min'])
 		X_train, X_test, y_train, y_test = self.preprocessing_data(ohlcv, data)
 		
-		svm_base = SVC(probability=True, kernel='poly')  # ou 'linear' si plus rapide
+		svm_base = SVC(probability=False, kernel='poly')  # ou 'linear' si plus rapide
 		model = OneVsRestClassifier(svm_base)
 
 		# Entraînement

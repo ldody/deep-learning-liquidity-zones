@@ -49,59 +49,39 @@ class ClusteringPreprocess:
 			self.root_path =  os.path.dirname(self.root_path)
 		
 	def LOB_preprocessing(self, data, asset_char):
-		
-		data[['liquidity_ref','smoothed_size','max_local']] = 0.0
-
-		for _, chunk in tqdm(data.groupby('index'), desc='Preprocessing data', total=len(data['index'].unique()), ncols=100, mininterval=60):
-			if chunk.empty: continue
-			
-			lower_bound = chunk.loc[chunk['side'] == 'Buy','price'].max() - asset_char['range'] 
-			upper_bound = chunk.loc[chunk['side'] == 'Sell','price'].min() + asset_char['range']
-			
-			chunk['price'] = chunk['price'].apply(lambda x: x if lower_bound <= x <= upper_bound else np.nan)
-			chunk.dropna(inplace=True)
-			
-			buy_liq = chunk[chunk['side'] == 'Buy']['size'].sum()
-			sell_liq = chunk[chunk['side'] == 'Sell']['size'].sum()
-
-			chunk['liquidity_ref'] = buy_liq + sell_liq
-
-			chunk['side'] = chunk['side'].apply(lambda x: 1 if x == 'Buy' else -1)
-			'''
-			weight = np.repeat(chunk['price'], chunk['size']).to_numpy()
-			price_range = np.arange(chunk['price'].min(), chunk['price'].max(), asset_char['Tick_step'])[:, np.newaxis]
-			
-			kde = KernelDensity(kernel="gaussian", bandwidth=asset_char['Tick_step'] * 1.5).fit(weight.reshape(-1, 1))
-			log_density = kde.score_samples(chunk['price'].to_numpy().reshape(-1, 1))
-
-			chunk['smoothed_size'] = np.exp(log_density)
-			chunk['smoothed_size'] *= chunk['size']
-			
-			'''
-			for _, c in chunk.groupby('side'):
-				weight = np.repeat(c['price'], c['size']).to_numpy()
-				price_range = np.arange(c['price'].min(), c['price'].max(), asset_char['Tick_step'])[:, np.newaxis]
-				
-				kde = KernelDensity(kernel="gaussian", bandwidth=asset_char['Tick_step'] * 1.5).fit(weight.reshape(-1, 1))
-				log_density = kde.score_samples(c['price'].to_numpy().reshape(-1, 1))
-
-				c['smoothed_size'] = np.exp(log_density)
-				c['smoothed_size'] *= c['size']
-				
-				chunk.loc[c.index, 'smoothed_size'] = c['smoothed_size'].astype(float)
-				
-				chunk['max_local'] = chunk['smoothed_size'].rolling(window=5, center=True).max()
-				chunk['max_local'] = chunk.apply(lambda row: True if row['max_local'] == row['smoothed_size'] else False, axis=1)
-			
-			           
-			try:
-				chunk['smoothed_size'] = MinMaxScaler(feature_range=(0, 1)).fit_transform(chunk['smoothed_size'].to_numpy().reshape(-1, 1)).squeeze()
-				
-			except:
-				pass
-
-			data.loc[chunk.index, ['side', 'liquidity_ref', 'smoothed_size', 'max_local']] = chunk[['side', 'liquidity_ref', 'smoothed_size', 'max_local']]
-		data = data[data['liquidity_ref'] != 0]
-		data = pd.concat([data] + [data[data['max_local'] == True]] * 2).reset_index(drop=True)
-		
-		return data
+		"""Weight KDE by level size instead of allocating one row per share."""
+		radius = asset_char["range"]
+		tick = asset_char["Tick_step"]
+		frames = []
+		for _, chunk in data.groupby("index", sort=False):
+			price = chunk.price.to_numpy(float)
+			buy = chunk.side.to_numpy() == "Buy"
+			if not buy.any() or buy.all():
+				continue
+			keep = (price >= price[buy].max() - radius) & (price <= price[~buy].min() + radius)
+			keep &= chunk.notna().all(axis=1).to_numpy()
+			part = chunk.loc[keep].copy()
+			price, buy = price[keep], buy[keep]
+			size = part["size"].to_numpy(float)
+			if not len(size) or size.sum() == 0:
+				continue
+			smoothed = np.zeros(len(part))
+			for mask in (buy, ~buy):
+				if not mask.any():
+					continue
+				points = price[mask, None]
+				weights = size[mask].astype(np.int64)
+				if (weights < 0).any() or not weights.any():
+					raise ValueError("KDE requires positive total volume per side")
+				kde = KernelDensity(bandwidth=1.5 * tick).fit(points, sample_weight=weights)
+				smoothed[mask] = np.exp(kde.score_samples(points)) * size[mask]
+			part["side"] = np.where(buy, 1, -1)
+			part["liquidity_ref"] = size.sum()
+			part["smoothed_size"] = MinMaxScaler().fit_transform(smoothed[:, None]).ravel()
+			part["max_local"] = smoothed == pd.Series(smoothed).rolling(5, center=True).max().to_numpy()
+			frames.append(part)
+		if not frames:
+			return data.iloc[:0].copy()
+		frame = pd.concat(frames).sort_index(kind="stable")
+		peaks = frame.loc[frame.max_local]
+		return pd.concat([frame, peaks, peaks], ignore_index=True)
