@@ -19,7 +19,7 @@ class TestClusteringWF(unittest.TestCase):
     def test_calendar_and_recalibration(self):
         selections, tests, _ = evaluate(self.panel)
         self.assertEqual(selections.groupby("strategy").size().to_dict(),
-                         dict(expanding=10, expanding_2day=5, rolling=10, static=10))
+                         dict(expanding=10, rolling=10))
         for _, group in tests.groupby("strategy"):
             self.assertEqual(list(group.day), list(self.panel.day.unique()[12:]))
         self.assertTrue((selections.validation_end < selections.test_start).all())
@@ -29,7 +29,7 @@ class TestClusteringWF(unittest.TestCase):
         self.assertEqual(last.loc["expanding", "history_sessions"], 19)
         self.assertEqual(last.loc["rolling", "setting"], "b")
         self.assertEqual(last.loc["expanding", "setting"], "a")
-        self.assertEqual(set(tests[tests.strategy == "static"].setting), {"a"})
+        self.assertTrue((selections.test_start == selections.test_end).all())
 
     def test_future_cannot_affect_first_choice(self):
         before = evaluate(self.panel)[0]

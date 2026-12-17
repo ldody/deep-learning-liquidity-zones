@@ -31,12 +31,12 @@ class ReportTests(unittest.TestCase):
     def test_same_dates_and_complete_report(self):
         selections, tests, _ = evaluate(self.panel)
         detail, _, comparison = matched(self.panel, tests)
-        self.assertTrue(comparison.sessions.eq(10).all())
-        self.assertTrue(comparison.asset_days.eq(20).all())
-        self.assertFalse(detail.day.eq(self.panel.day.max()).any())
+        self.assertTrue(comparison.sessions.eq(11).all())
+        self.assertTrue(comparison.asset_days.eq(22).all())
+        self.assertTrue(detail.day.eq(self.panel.day.max()).any())
         with TemporaryDirectory() as folder:
             out = Path(folder)
             audit = pd.DataFrame(dict(minutes=[9200, 23], skipped=[0, 0]))
             write_report(out, self.panel, audit, selections, tests, 2)
             self.assertIn("Held-out results", (out / "report.html").read_text(encoding="utf-8"))
-            self.assertEqual(len(pd.read_csv(out / "fixed_settings_days.csv")), 20)
+            self.assertEqual(len(pd.read_csv(out / "fixed_settings_days.csv")), 22)

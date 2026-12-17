@@ -1,5 +1,6 @@
 ﻿"""Select snapshot clustering settings using past sessions only."""
 import argparse
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -34,13 +35,41 @@ def daily_scores(frame):
         frame.both_sides & frame.mixed_side_zones.eq(0), 0.)
     if "fit_status" in frame:
         frame.loc[~frame.fit_status.isin(["ok", "reused"]), "quality"] = 0.
+    extras = {}
+    if "elc" in frame:
+        if not frame.elc.between(-1, 1).all() or not np.allclose(frame.elc, frame.enclosed-frame.span):
+            raise ValueError("Invalid liquidity scores")
+        frame["statistical"] = frame.quality
+        frame["quality"] = frame.elc
+        frame["background"] = 1-frame.enclosed
+        frame["raw_zones"] = frame.zones
+        frame["raw_coverage"] = frame.volume_coverage
+        frame["zones"] = frame.retained
+        frame["volume_coverage"] = frame.enclosed
+        frame["both_sides"] = frame.two_sides
+        extras = {key: (key, "mean") for key in (
+            "span", "background", "future_elc", "future_volume", "future_available",
+            "overlap_pairs", "raw_zones", "raw_coverage", "statistical")}
+        extras.update({k: (k, "mean") for k in frame if k.startswith(("sensitivity_", "future_", "level_"))
+                       or k in ("level_elc", "top10_elc", "top10_count", "raw_overlap")})
     return frame.groupby(["day", "setting"]).agg(
         quality=("quality", "mean"), coverage=("volume_coverage", "mean"),
         zones=("zones", "mean"), noise=("noise_fraction", "mean"),
         both_sides=("both_sides", "mean"), mixed=("mixed_side_zones", "max"),
         mixed_rate=("mixed_minute", "mean"), ari=("agreement_with_legacy", "mean"),
         silhouette=("silhouette_both", "mean"),
-        minutes=("minute", "size")).reset_index()
+        minutes=("minute", "size"), **extras).reset_index()
+
+
+def check_protocol(folders):
+    versions = set()
+    for folder in folders:
+        cfg = folder / "config.json"
+        config = json.loads(cfg.read_text()) if cfg.exists() else {}
+        rules = [config.get(k) for k in ("protocol","starts","stride","start","end","limit","per_day")]
+        versions.add(json.dumps(rules, sort_keys=True))
+    if len(versions) > 1:
+        raise ValueError("Incompatible scoring protocols. Use separate runs.")
 
 
 def load_panel(root, expected=None):
@@ -49,10 +78,11 @@ def load_panel(root, expected=None):
         files = [root / "snapshots.csv"]
     if not files or (expected is not None and len(files) != expected):
         raise ValueError(f"Found {len(files)} completed files, expected {expected or 'at least one'}")
+    check_protocol(path.parent for path in files)
     panel, audit = [], []
     grid = None
     for path in files:
-        frame = pd.read_csv(path)
+        frame = pd.read_csv(path, usecols=lambda name: name != "intervals")
         if frame.source.nunique() != 1:
             raise ValueError(f"Expected one asset in {path}")
         settings = set(frame.setting)
@@ -67,6 +97,8 @@ def load_panel(root, expected=None):
                           skipped=len(pd.read_csv(skips)) if skips.exists() else np.nan,
                           sessions=daily.day.nunique(), first=daily.day.min(), last=daily.day.max()))
         panel.append(daily)
+    if len({"span" in part for part in panel}) > 1:
+        raise ValueError("Mixed scoring schemes")
     panel = pd.concat(panel, ignore_index=True)
     if panel.duplicated(["asset", "day", "setting"]).any():
         raise ValueError("Overlapping input files for one asset")
@@ -89,19 +121,11 @@ def rank(history, validation):
 def evaluate(panel, train=10, valid=2):
     calendar = pd.DatetimeIndex(panel.day.unique()).sort_values()
     selections, tests, rankings = [], [], []
-    frozen = None
-    for mode, step in [("expanding", 1), ("rolling", 1), ("static", 1), ("expanding_2day", 2)]:
-        if len(calendar) < train + valid + step:
-            if step == 2:
-                continue
-            raise ValueError(f"Need at least {train + valid + 1} sessions, found {len(calendar)}")
-        for number, (h, v, t) in enumerate(folds(calendar, train, valid, step, mode == "rolling"), 1):
-            if mode == "static":
-                h, v, ranking = frozen
-            else:
-                ranking = rank(panel[panel.day.isin(calendar[h])], panel[panel.day.isin(calendar[v])])
-                if mode == "expanding" and number == 1:
-                    frozen = h, v, ranking
+    if len(calendar) < train + valid + 1:
+        raise ValueError(f"Need at least {train + valid + 1} sessions, found {len(calendar)}")
+    for mode in ("expanding", "rolling"):
+        for number, (h, v, t) in enumerate(folds(calendar, train, valid, 1, mode == "rolling"), 1):
+            ranking = rank(panel[panel.day.isin(calendar[h])], panel[panel.day.isin(calendar[v])])
             if not ranking.iloc[0].eligible:
                 raise ValueError(f"No eligible candidate for {mode} fold {number}")
             winner = ranking.iloc[0].setting

@@ -39,13 +39,18 @@ def candidates(tick):
             yield f"dbscan_eps{eps}_samples{m}", DBSCAN(eps=eps, min_samples=m)
 
 
-def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None):
+def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None, protocol=None, later=None, memberships=None):
     tick = asset["Tick_step"]
     frame = (preprocessor or ClusteringPreprocess()).LOB_preprocessing(snapshot, asset)
     # Preprocessing appends extra local peaks. Score each original level once.
     levels = frame.drop_duplicates(["price", "side"])
     if len(levels) < 9:
         raise ValueError("Too few price levels")
+    if protocol is not None:
+        from liquidity import Liquidity
+        if memberships is not None:
+            memberships.update({k: levels[k].to_numpy() for k in ("price","side","size")})
+        evaluator = Liquidity(levels, tick, later, protocol)
     raw = frame[["price", "side", "smoothed_size"]].to_numpy(float)
     features = raw.copy()
     features[:, 0] /= tick
@@ -106,10 +111,14 @@ def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None):
             continue
         if extra is not None:
             result["fit_status"] = status
+        if protocol is not None:
+            if memberships is not None:
+                memberships[key] = labels.astype(np.int32)
+            result.update(evaluator.score(labels, status == "ok" and not len(mixed)))
         yield result
 
 
-def load_book(path, start, end, limit, per_day):
+def load_book(path, start, end, limit, per_day, horizon=0, stride=1):
     asset = pd.read_csv(ROOT / "data/assets.csv").set_index("ISIN").loc[path.name.split("_")[0]].copy()
     asset["range"] = asset["1min"]
     book = pd.read_parquet(path)
@@ -122,12 +131,17 @@ def load_book(path, start, end, limit, per_day):
     timestamps = book.index.unique().sort_values()
     latest = pd.Series(timestamps, index=timestamps.floor("min")).groupby(level=0).last()
     keys = latest.index
+    keys = keys[((keys.hour-9)*60 + keys.minute) % stride == 0]
     if limit:
         keys = keys[:limit]
     if per_day:
         keys = keys[keys.to_series().groupby(keys.normalize()).cumcount() < per_day]
     # Apply pilot limits before sorting or copying the individual book levels.
-    book = book.loc[book.index.isin(latest.loc[keys])].rename_axis("index").reset_index()
+    needed = keys
+    for h in np.atleast_1d(horizon):
+        if h:
+            needed = needed.union((keys + pd.Timedelta(minutes=int(h))).intersection(latest.index))
+    book = book.loc[book.index.isin(latest.loc[needed])].rename_axis("index").reset_index()
     groups = book.drop_duplicates().groupby("index", sort=False)
     return asset, keys, latest, groups
 

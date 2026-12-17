@@ -1,7 +1,8 @@
-﻿"""Complete the 33-setting LOB comparison with optional reuse of the original grid."""
+﻿"""Complete the 33-setting LOB comparison with economic zone selection."""
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 from time import monotonic
 
@@ -13,20 +14,22 @@ from sklearn.cluster import KMeans, OPTICS, cluster_optics_xi
 from sklearn.mixture import GaussianMixture
 from threadpoolctl import threadpool_limits
 
+from liquidity import PROTOCOL, Liquidity
 from cluster_comparison import candidates, compare, load_book
 from clustering_preprocessing import ClusteringPreprocess
 
 K = (3, 5, 8, 10)
 SEED = 42
+STARTS = dict(kmeans=10, gmm=3)
 BASE = {key for key, _ in candidates(1.)}
 
 
 def extensions():
     for k in K:
-        yield f"kmeans_k{k}", KMeans(n_clusters=k, n_init=20, random_state=SEED), k
+        yield f"kmeans_k{k}", KMeans(n_clusters=k, n_init=STARTS["kmeans"], random_state=SEED), k
         for cov in ("full", "diag", "spherical"):
             yield f"gmm_k{k}_{cov}", GaussianMixture(
-                n_components=k, covariance_type=cov, n_init=5, random_state=SEED), k
+                n_components=k, covariance_type=cov, n_init=STARTS["gmm"], random_state=SEED), k
     for m in (3, 5):
         for xi in (.05, .10):
             yield f"optics_samples{m}_xi{xi:.2f}", OPTICS(min_samples=m, xi=xi, n_jobs=1), m
@@ -68,37 +71,24 @@ def side_partitions(features, unique):
         yield name, labels, status
 
 
-def read_previous(root, source):
-    if root is None:
-        return {}, None
-    paths = list(root.glob("*_" + source.split("_")[0] + "/snapshots.csv"))
-    if len(paths) > 1:
-        raise ValueError(f"Ambiguous prior files for {source}")
-    if not paths or not paths[0].with_name("summary.csv").is_file():
-        return {}, None
-    raw = pd.read_csv(paths[0])
-    if not raw.source.eq(source).all() or set(raw.setting) != BASE:
-        raise ValueError(f"Source or original candidate grid mismatch in {paths[0]}")
-    raw["minute"] = pd.to_datetime(raw.minute)
-    raw["snapshot"] = pd.to_datetime(raw.snapshot)
-    if raw.duplicated(["minute", "setting"]).any():
-        raise ValueError("Duplicate previous scores")
-    return raw.groupby("minute", sort=False), str(paths[0])
-
-
 def save_csv(frame, path):
     temporary = path.with_suffix(".tmp")
     frame.to_csv(temporary, index=False)
     os.replace(temporary, path)
 
 
-def run(path, start, end, output, previous=None, limit=0, per_day=0):
+def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=1, replay=None):
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(output / "worker.lock"), timeout=0), threadpool_limits(limits=1):
         signature = dict(source=path.name, size=path.stat().st_size, mtime=path.stat().st_mtime_ns,
                          start=start, end=end, limit=limit, per_day=per_day, seed=SEED,
-                         grid=sorted(GRID), previous=str(previous),
+                         grid=sorted(GRID), starts=STARTS, protocol=protocol, stride=stride, replay=str(replay),
                          assets_mtime=(Path(__file__).resolve().parents[2] / "data/assets.csv").stat().st_mtime_ns)
+        if replay:
+            prior = json.loads((replay / "config.json").read_text())
+            if not (replay/"complete.json").exists() or any(
+                    prior.get(k) != v for k,v in signature.items() if k not in ("protocol","replay")):
+                raise ValueError("Replay requires completed matching source, dates, stride and grid")
         config = output / "config.json"
         if config.exists() and json.loads(config.read_text()) != signature:
             raise ValueError("Inputs changed. Use a fresh run directory.")
@@ -106,8 +96,8 @@ def run(path, start, end, output, previous=None, limit=0, per_day=0):
         if all((output / name).is_file() for name in ("complete.json", "snapshots.csv", "summary.csv", "skipped.csv")):
             print("Already complete", output)
             return
-        asset, keys, latest, groups = load_book(path, start, end, limit, per_day)
-        prior, origin = read_previous(previous, path.name)
+        asset, keys, latest, groups = load_book(path, start, end, limit, per_day, protocol["horizons"], stride)
+        deltas = {h: pd.Timedelta(minutes=h) for h in protocol["horizons"]}
         prep = ClusteringPreprocess()
         checkpoint = output / "chunks"
         checkpoint.mkdir(exist_ok=True)
@@ -118,22 +108,39 @@ def run(path, start, end, output, previous=None, limit=0, per_day=0):
             skips = chunk.with_suffix(".skipped.csv")
             parts.append(chunk)
             omissions.append(skips)
-            if chunk.exists() and skips.exists():
+            cache = chunk.with_suffix(".parquet")
+            if chunk.exists() and skips.exists() and cache.exists():
                 continue
-            rows, skipped = [], []
+            rows, skipped, saved = [], [], []
+            if replay:
+                old = replay / "chunks" / chunk.name
+                raw = pd.read_csv(old, parse_dates=["minute"]).groupby("minute")
+                labels = pd.read_parquet(old.with_suffix(".parquet")).groupby("minute")
+                omissions_old = pd.read_csv(old.with_suffix(".skipped.csv"), parse_dates=["minute"])
+                skipped = list(omissions_old.itertuples(index=False, name=None))
             for minute in keys[first:first+100]:
                 last = latest.loc[minute]
+                if replay and minute not in raw.groups:
+                    continue
                 snap = groups.get_group(last)
                 if not {"Buy", "Sell"}.issubset(snap.side):
                     skipped.append((minute, "Missing book side"))
                     continue
-                cached = None
-                if origin and minute in prior.indices:
-                    subset = prior.get_group(minute)
-                    if len(subset) == len(BASE) and subset.snapshot.eq(last).all():
-                        cached = subset.to_dict("records")
+                later = {h: groups.get_group(latest.loc[minute+delta])
+                         for h, delta in deltas.items() if minute+delta in latest.index}
+                membership = {"minute": minute}
                 try:
-                    scores = list(compare(snap, asset, prep, extra=side_partitions, cached=cached))
+                    if replay:
+                        levels = labels.get_group(minute)
+                        evaluator = Liquidity(levels, asset["Tick_step"], later, protocol)
+                        scores = raw.get_group(minute).to_dict("records")
+                        for row in scores:
+                            valid = row["fit_status"] == "ok" and not row["mixed_side_zones"]
+                            row.update(evaluator.score(levels[row["setting"]].to_numpy(), valid))
+                    else:
+                        scores = list(compare(snap, asset, prep, extra=side_partitions,
+                                              protocol=protocol, later=later, memberships=membership))
+                        saved.append(pd.DataFrame(membership))
                 except ValueError as exc:
                     if str(exc) != "Too few price levels":
                         raise
@@ -142,6 +149,13 @@ def run(path, start, end, output, previous=None, limit=0, per_day=0):
                 if len(scores) != len(GRID) or {r["setting"] for r in scores} != GRID:
                     raise ValueError(f"Incomplete grid at {minute}")
                 rows.extend(dict(r, minute=minute, snapshot=last, source=path.name) for r in scores)
+            temp = cache.with_suffix(".tmp")
+            if replay:
+                shutil.copyfile(old.with_suffix(".parquet"), temp)
+            else:
+                levels = pd.concat(saved, ignore_index=True) if saved else pd.DataFrame(columns=["minute"])
+                levels.to_parquet(temp, index=False)
+            os.replace(temp, cache)
             save_csv(pd.DataFrame(skipped, columns=["minute", "reason"]), skips)
             save_csv(pd.DataFrame(rows) if rows else pd.DataFrame(columns=["minute"]), chunk)
             done = min(first+100, len(keys))
@@ -157,7 +171,7 @@ def run(path, start, end, output, previous=None, limit=0, per_day=0):
         save_csv(skipped, output / "skipped.csv")
         save_csv(data.groupby("setting").mean(numeric_only=True).reset_index(), output / "summary.csv")
         save_csv(data, output / "snapshots.csv")
-        info = dict(source=path.name, reused_from=origin, settings=len(GRID),
+        info = dict(source=path.name, protocol=protocol, settings=len(GRID),
                     minutes=data.minute.nunique(), skipped=len(skipped),
                     fit_status=data.fit_status.value_counts().to_dict())
         (output / "complete.json").write_text(json.dumps(info, indent=2))
@@ -170,8 +184,16 @@ if __name__ == "__main__":
     parser.add_argument("--start", required=True)
     parser.add_argument("--end", required=True)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--max-ticks", type=int, default=10)
+    parser.add_argument("--density", type=float, default=1.5)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--per-day", type=int, default=0)
+    parser.add_argument("--stride", type=int, default=1)
+    parser.add_argument("--replay", type=Path)
     args = parser.parse_args()
-    run(args.book, args.start, args.end, args.output, args.previous, args.limit, args.per_day)
+    if args.stride < 1:
+        parser.error("Stride must be positive")
+    if args.max_ticks < 1 or not np.isfinite(args.density) or args.density < 1:
+        parser.error("Require positive width and finite density >= 1")
+    run(args.book, args.start, args.end, args.output, args.limit, args.per_day,
+        dict(PROTOCOL, max_ticks=args.max_ticks, density=args.density), args.stride, args.replay)

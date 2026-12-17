@@ -8,7 +8,7 @@ import pandas as pd
 
 from cluster_full import GRID
 from cluster_report import write_report
-from cluster_walk_forward import daily_scores
+from cluster_walk_forward import daily_scores, check_protocol
 
 
 def resolve_root(job, project):
@@ -40,11 +40,12 @@ def summarize(root, through):
     cutoff = pd.Timestamp(through).normalize() + pd.Timedelta(days=1)
     # Freeze file choices before reading. Workers atomically publish each CSV.
     inputs = [(cfg.parent, *sources(cfg.parent)) for cfg in sorted(root.glob("*/config.json"))]
+    check_protocol(folder for folder, _, pairs in inputs if pairs)
     audit, panel, counts = [], [], []
     for folder, state, pairs in inputs:
         frames, skipped = [], 0
         for data, omissions in pairs:
-            frame = pd.read_csv(data, parse_dates=["minute"])
+            frame = pd.read_csv(data, usecols=lambda name: name != "intervals", parse_dates=["minute"])
             skip = pd.read_csv(omissions, parse_dates=["minute"])
             if not skip.empty:
                 skipped += int((skip.minute < cutoff).sum())

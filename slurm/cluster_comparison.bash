@@ -35,6 +35,15 @@ if [[ ${1:-} != --worker ]]; then
             exit 2
         }
     fi
+    if [[ $resume != new ]]; then
+        configs=(results/cluster_comparison/slurm_"$resume"/full_33/*/config.json)
+        if (( ! ${#configs[@]} )) || ! grep -q '"elc_v2"' "${configs[0]}"; then
+            echo "Resume requires an existing ELC run. Unset RESUME_JOB and WAIT_FOR_ARRAY for a fresh run." >&2
+            exit 2
+        fi
+    fi
+    [[ ${STRIDE:-1} =~ ^[1-9][0-9]*$ && ${REPLAY_JOB:-0} =~ ^[0-9]+$ ]] || exit 2
+    echo "Stride ${STRIDE:-1} minutes, replay ${REPLAY_JOB:-0} (0 = fit)"
     echo "$count LOB files, 33 settings, dates $1 through $2, limit ${3:-0} (0 = all)"
     submit=(sbatch --parsable --array="0-$((count-1))%${MAX_PARALLEL:-10}")
     if [[ ${WAIT_FOR_ARRAY:-0} == 1 ]]; then
@@ -81,5 +90,9 @@ module use /easybuild/AlmaLinux/8/skylake-avx512/mlxln5.5/foss2022b/modules/all
 module load Python/3.10.4-GCCcore-12.2.0
 source .venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-exec .venv/bin/python -B -u src/models/cluster_full.py "$book" --previous "$root" \
-    --start "$start" --end "$end" --limit "$limit" --per-day "$per_day" --output "$output"
+extra=(--stride "${STRIDE:-1}")
+if [[ ${REPLAY_JOB:-0} != 0 ]]; then
+    extra+=(--replay "results/cluster_comparison/slurm_${REPLAY_JOB}/full_33/${asset%%_*}")
+fi
+exec .venv/bin/python -B -u src/models/cluster_full.py "$book" --max-ticks "${MAX_TICKS:-10}" --density "${DENSITY:-1.5}" \
+    --start "$start" --end "$end" --limit "$limit" --per-day "$per_day" --output "$output" "${extra[@]}"
