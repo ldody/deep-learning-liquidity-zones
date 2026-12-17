@@ -39,7 +39,7 @@ def candidates(tick):
             yield f"dbscan_eps{eps}_samples{m}", DBSCAN(eps=eps, min_samples=m)
 
 
-def compare(snapshot, asset, preprocessor=None):
+def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None):
     tick = asset["Tick_step"]
     frame = (preprocessor or ClusteringPreprocess()).LOB_preprocessing(snapshot, asset)
     # Preprocessing appends extra local peaks. Score each original level once.
@@ -51,14 +51,22 @@ def compare(snapshot, asset, preprocessor=None):
     features[:, 0] /= tick
     features[:, 1] *= 100000
     features[:, 2] *= np.sqrt(10)
-    # The same within-side distances are used for all 13 diagnostics.
+    # Every method is scored on the same unique levels and coordinates.
     side = levels.side.to_numpy()
     volumes = levels["size"].to_numpy(float)
     coords = features[levels.index][:, [0, 2]]
     distances = cdist(coords, coords)
     legacy = HDBSCAN_model(tick).distances(raw)
-    for key, model in candidates(tick):
-        labels = model.fit_predict(legacy if key == "legacy" else features)[levels.index]
+    def partitions():
+        for key, model in candidates(tick):
+            if cached is not None and key != "legacy":
+                continue
+            yield key, model.fit_predict(legacy if key == "legacy" else features), "ok"
+        if extra is not None:
+            yield from extra(features, levels.index)
+
+    for key, all_labels, status in partitions():
+        labels = all_labels[levels.index]
         if key == "legacy":
             reference = labels
         keep = labels >= 0
@@ -80,14 +88,28 @@ def compare(snapshot, asset, preprocessor=None):
                 values = np.divide(b-a, np.maximum(a, b), out=np.zeros_like(a),
                                    where=(counts[codes] > 1) & (np.maximum(a, b) > 0))
                 scores.append(values.mean())
-        yield dict(setting=key, zones=len(zones), levels=len(levels), noise_fraction=1-keep.mean(),
+        result = dict(setting=key, zones=len(zones), levels=len(levels), noise_fraction=1-keep.mean(),
                    volume_coverage=volumes[keep].sum()/volumes.sum(),
                    mixed_side_zones=len(mixed),
                    sides_scored=len(scores), within_side_silhouette=np.mean(scores) if scores else np.nan,
                    agreement_with_legacy=agreement(reference, labels))
+        if cached is not None and key == "legacy":
+            # Reference labels are needed for ARI and were never exported.
+            previous = next(row for row in cached if row["setting"] == "legacy")
+            fields = [name for name in result if name != "setting"]
+            if not np.allclose([previous[k] for k in fields], [result[k] for k in fields],
+                               atol=1e-7, rtol=1e-7, equal_nan=True):
+                yield from compare(snapshot, asset, preprocessor, extra=extra)
+                return
+            for row in cached:
+                yield dict(row, fit_status="reused")
+            continue
+        if extra is not None:
+            result["fit_status"] = status
+        yield result
 
 
-def run(path, start, end, limit, output=None, per_day=0):
+def load_book(path, start, end, limit, per_day):
     asset = pd.read_csv(ROOT / "data/assets.csv").set_index("ISIN").loc[path.name.split("_")[0]].copy()
     asset["range"] = asset["1min"]
     book = pd.read_parquet(path)
@@ -107,6 +129,11 @@ def run(path, start, end, limit, output=None, per_day=0):
     # Apply pilot limits before sorting or copying the individual book levels.
     book = book.loc[book.index.isin(latest.loc[keys])].rename_axis("index").reset_index()
     groups = book.drop_duplicates().groupby("index", sort=False)
+    return asset, keys, latest, groups
+
+
+def run(path, start, end, limit, output=None, per_day=0):
+    asset, keys, latest, groups = load_book(path, start, end, limit, per_day)
     rows, skipped = [], []
     started = monotonic()
     preprocessor = ClusteringPreprocess()

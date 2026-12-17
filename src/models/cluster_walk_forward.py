@@ -32,6 +32,8 @@ def daily_scores(frame):
     # Score all minutes, including those where the partition collapses.
     frame["quality"] = (frame.volume_coverage * silhouette.clip(lower=0)).where(
         frame.both_sides & frame.mixed_side_zones.eq(0), 0.)
+    if "fit_status" in frame:
+        frame.loc[~frame.fit_status.isin(["ok", "reused"]), "quality"] = 0.
     return frame.groupby(["day", "setting"]).agg(
         quality=("quality", "mean"), coverage=("volume_coverage", "mean"),
         zones=("zones", "mean"), noise=("noise_fraction", "mean"),
@@ -120,9 +122,18 @@ def main():
     parser.add_argument("--expected-files", type=int)
     parser.add_argument("--train", type=int, default=10)
     parser.add_argument("--valid", type=int, default=2)
+    parser.add_argument("--full-grid", action="store_true", help="Require the complete 33-setting subdirectory")
     parser.add_argument("--descriptive-only", action="store_true", help="Report available snapshots without selecting folds")
     args = parser.parse_args()
+    if args.full_grid:
+        args.root = args.root / "full_33"
+        if any(not path.with_name("complete.json").exists() for path in args.root.glob("*/snapshots.csv")):
+            raise ValueError("Unfinished worker output")
     panel = load_panel(args.root, args.expected_files)
+    if args.full_grid:
+        from cluster_full import GRID
+        if set(panel.setting) != GRID:
+            raise ValueError("Expected every full-grid setting")
     audit = pd.DataFrame(panel.attrs.pop("audit"))
     if not args.descriptive_only:
         selections, tests, rankings = evaluate(panel, args.train, args.valid)

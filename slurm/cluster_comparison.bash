@@ -28,8 +28,20 @@ if [[ ${1:-} != --worker ]]; then
     books=(data/processed/FOB/LOB/*_final_LOB.parquet*)
     count=${#books[@]}
     (( count > 0 )) || { echo "No final LOB files under the project root" >&2; exit 1; }
-    echo "$count LOB files, dates $1 through $2, limit ${3:-0} (0 = all)"
-    submit=(sbatch --parsable --array="0-$((count-1))%${MAX_PARALLEL:-10}" "$0" --worker "$1" "$2" "${3:-0}" "${PER_DAY:-0}" "${books[@]}")
+    resume=${RESUME_JOB:-new}
+    if [[ $resume != new ]]; then
+        [[ $resume =~ ^[0-9]+$ && ( -d results/cluster_comparison/slurm_$resume || ${WAIT_FOR_ARRAY:-0} == 1 ) ]] || {
+            echo "RESUME_JOB must identify an existing clustering array directory" >&2
+            exit 2
+        }
+    fi
+    echo "$count LOB files, 33 settings, dates $1 through $2, limit ${3:-0} (0 = all)"
+    submit=(sbatch --parsable --array="0-$((count-1))%${MAX_PARALLEL:-10}")
+    if [[ ${WAIT_FOR_ARRAY:-0} == 1 ]]; then
+        [[ $resume != new ]] || { echo "WAIT_FOR_ARRAY requires RESUME_JOB" >&2; exit 2; }
+        submit+=("--dependency=afterany:$resume")
+    fi
+    submit+=("$0" --worker "$1" "$2" "${3:-0}" "${PER_DAY:-0}" "$resume" "${books[@]}")
     if [[ ${DRY_RUN:-0} == 1 ]]; then
         printf '%q ' "${submit[@]}"
         echo
@@ -39,8 +51,11 @@ if [[ ${1:-} != --worker ]]; then
         job=${job%%;*}
         echo "Clustering array $job"
     fi
+    root_id=$resume
+    if [[ $root_id == new ]]; then root_id=$job; fi
+    echo "Results: results/cluster_comparison/slurm_${root_id}/full_33/"
     if (( wf )); then
-        follow=(sbatch "--dependency=afterok:$job" --kill-on-invalid-dep=yes slurm/cluster_walk_forward.bash "$job" "$count")
+        follow=(sbatch "--dependency=afterok:$job" --kill-on-invalid-dep=yes slurm/cluster_walk_forward.bash "$root_id" "$count" --full-grid)
         if [[ ${DRY_RUN:-0} == 1 ]]; then
             printf '%q ' "${follow[@]}"
             echo
@@ -52,17 +67,19 @@ if [[ ${1:-} != --worker ]]; then
 fi
 
 cd "$SLURM_SUBMIT_DIR"
-start=$2 end=$3 limit=$4 per_day=$5
-shift 5
+start=$2 end=$3 limit=$4 per_day=$5 resume=$6
+shift 6
 books=("$@")
 book=${books[${SLURM_ARRAY_TASK_ID:?}]}
 asset=${book##*/}
-output="results/cluster_comparison/slurm_${SLURM_ARRAY_JOB_ID}/${SLURM_ARRAY_TASK_ID}_${asset%%_*}"
+if [[ $resume == new ]]; then resume=$SLURM_ARRAY_JOB_ID; fi
+root="results/cluster_comparison/slurm_${resume}"
+output="$root/full_33/${asset%%_*}"
 echo "$book $start $end limit=$limit per_day=$per_day -> $output"
 module purge
 module use /easybuild/AlmaLinux/8/skylake-avx512/mlxln5.5/foss2022b/modules/all
 module load Python/3.10.4-GCCcore-12.2.0
 source .venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-exec .venv/bin/python -u src/models/cluster_comparison.py "$book" \
+exec .venv/bin/python -B -u src/models/cluster_full.py "$book" --previous "$root" \
     --start "$start" --end "$end" --limit "$limit" --per-day "$per_day" --output "$output"
