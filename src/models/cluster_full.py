@@ -14,7 +14,7 @@ from sklearn.cluster import KMeans, OPTICS, cluster_optics_xi
 from sklearn.mixture import GaussianMixture
 from threadpoolctl import threadpool_limits
 
-from liquidity import PROTOCOL, Liquidity
+from liquidity import PROTOCOL, Liquidity, OffGridPrices
 from cluster_comparison import candidates, compare, load_book
 from clustering_preprocessing import ClusteringPreprocess
 
@@ -141,6 +141,12 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
                         scores = list(compare(snap, asset, prep, extra=side_partitions,
                                               protocol=protocol, later=later, memberships=membership))
                         saved.append(pd.DataFrame(membership))
+                except OffGridPrices as exc:
+                    if replay:
+                        raise  # Saved memberships must reproduce the original sample.
+                    skipped.append((minute, str(exc)))
+                    print(f"Skipped {minute} snapshot={last} {exc}", flush=True)
+                    continue
                 except ValueError as exc:
                     if str(exc) != "Too few price levels":
                         raise
@@ -163,15 +169,16 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
         if not parts:
             raise ValueError("No observed minutes in the requested period")
         data = pd.concat([pd.read_csv(p) for p in parts], ignore_index=True)
-        if data.empty:
-            raise ValueError("No eligible snapshots")
         skipped = pd.concat([pd.read_csv(p) for p in omissions], ignore_index=True)
         if len(data) != (len(keys)-len(skipped))*len(GRID):
             raise ValueError("Incomplete checkpoint set")
         save_csv(skipped, output / "skipped.csv")
+        if data.empty:
+            raise ValueError("No eligible snapshots. Inspect skipped.csv and verify Tick_step.")
         save_csv(data.groupby("setting").mean(numeric_only=True).reset_index(), output / "summary.csv")
         save_csv(data, output / "snapshots.csv")
         info = dict(source=path.name, protocol=protocol, settings=len(GRID),
+                    off_grid=int(skipped.reason.str.startswith("Off-grid prices", na=False).sum()) if len(skipped) else 0,
                     minutes=data.minute.nunique(), skipped=len(skipped),
                     fit_status=data.fit_status.value_counts().to_dict())
         (output / "complete.json").write_text(json.dumps(info, indent=2))

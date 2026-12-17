@@ -8,6 +8,10 @@ PROTOCOL = dict(version="elc_v2", max_ticks=10, density=1.5, min_share=.01,
                 max_zones=None, horizons=[1, 5, 15])
 
 
+class OffGridPrices(ValueError):
+    """A current book side cannot be measured with the configured tick."""
+
+
 class Liquidity:
     def __init__(self, levels, tick, later, protocol):
         self.rules = protocol
@@ -22,7 +26,12 @@ class Liquidity:
             offsets = (prices - anchor) / tick
             x = np.rint(offsets).astype(int)
             if not np.allclose(x, offsets, atol=1e-5, rtol=0):
-                raise ValueError("Off-grid prices. Verify Tick_step.")
+                residual = np.abs(offsets - x)
+                i = int(residual.argmax())
+                raise OffGridPrices(
+                    f"Off-grid prices side={name} Tick_step={tick:.12g} anchor={anchor:.12g} "
+                    f"price={prices[i]:.12g} max_error_ticks={residual[i]:.8g} "
+                    f"affected={int((residual > 1e-5).sum())}/{len(prices)}")
             current = np.bincount(x, weights=volume)
             futures = {}
             for h, frame in (later if isinstance(later, dict) else {5: later}).items():
