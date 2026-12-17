@@ -1,3 +1,4 @@
 slurm/ANN.bash text eol=lf
 slurm/cluster_comparison.bash text eol=lf
 slurm/cluster_walk_forward.bash text eol=lf
+slurm/cluster_interim.bash text eol=lf

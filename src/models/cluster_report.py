@@ -62,7 +62,7 @@ def bars(frame, key):
         f'<b>{score:.4f}</b></div>' for label, score in zip(frame[key], frame.quality))
 
 
-def write_report(out, panel, audit, selections=None, tests=None, expected=None):
+def write_report(out, panel, audit, selections=None, tests=None, expected=None, *, interim=False):
     assets, overall = asset_summary(panel)
     leaders = overall.drop_duplicates("family")[["family", "setting", "quality", "gain", "mean_rank"]]
     files = {"input_audit": audit, "global_settings": overall, "settings_by_asset": assets,
@@ -138,8 +138,14 @@ tr:nth-child(even){background:#f2f6fa}.row{display:grid;grid-template-columns:mi
                  "<section>" + table(fixed_summary) + "</section>"]
     else:
         page.append("<h2>Descriptive comparison only</h2><p>No held-out evaluation was requested.</p>")
-    page += ["<h2>All settings over the full sample</h2>",
-             "<p>These rankings include test dates. Use them for description only. "
+    if interim:
+        page.insert(1, "<header><strong>INTERIM · Partial coverage</strong><br>"
+                    "Workers reach different dates at different speeds. Early rankings may favor faster assets. "
+                    "See the input audit below for coverage. Do not select parameters from this report.</header>")
+    page += ["<h2>All settings over available observations</h2>" if interim else
+             "<h2>All settings over the full sample</h2>",
+             ("<p>Only saved observations through the specified cutoff are included. " if interim else
+              "<p>These rankings include test dates. Use them for description only. ") +
              "Minutes are averaged within each asset-day, then days within each asset, then assets equally. "
              "Top counts include ties. Asset SD measures dispersion across asset means.</p>",
              bars(overall, "setting"), "<section>" + table(overall) + "</section>",
