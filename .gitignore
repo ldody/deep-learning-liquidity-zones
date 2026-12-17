@@ -8,3 +8,7 @@ src/data/FOB_DB.csv
 /src/data/__pycache__
 /results
 model/prepro.json
+/.venv_backup
+/.vscode
+METHODOLOGY.md
+WALK_FORWARD.md

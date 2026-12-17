@@ -1,0 +1,128 @@
+﻿"""Select snapshot clustering settings using past sessions only."""
+import argparse
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from walk_forward import folds
+
+
+def daily_scores(frame):
+    frame = frame.copy()
+    frame["minute"] = pd.to_datetime(frame.minute, errors="raise")
+    if frame.empty or frame.minute.isna().any() or frame.setting.isna().any():
+        raise ValueError("Missing observations, times or settings")
+    if frame.duplicated(["minute", "setting"]).any():
+        raise ValueError("Duplicate minute and setting")
+    if not frame.groupby("minute").size().eq(frame.setting.nunique()).all():
+        raise ValueError("Incomplete candidate grid")
+    if not frame.volume_coverage.between(0, 1.000001).all():
+        raise ValueError("Invalid volume coverage")
+    frame["day"] = frame.minute.dt.normalize()
+    frame["both_sides"] = frame.sides_scored.eq(2)
+    silhouette = frame.within_side_silhouette
+    if not silhouette[frame.both_sides].between(-1, 1).all():
+        raise ValueError("Invalid two-sided silhouette")
+    # Score all minutes, including those where the partition collapses.
+    frame["quality"] = (frame.volume_coverage * silhouette.clip(lower=0)).where(
+        frame.both_sides & frame.mixed_side_zones.eq(0), 0.)
+    return frame.groupby(["day", "setting"]).agg(
+        quality=("quality", "mean"), coverage=("volume_coverage", "mean"),
+        zones=("zones", "mean"), noise=("noise_fraction", "mean"),
+        both_sides=("both_sides", "mean"), mixed=("mixed_side_zones", "max"),
+        minutes=("minute", "size")).reset_index()
+
+
+def load_panel(root, expected=None):
+    files = sorted(root.glob("*/snapshots.csv"))
+    if (root / "snapshots.csv").exists():
+        files = [root / "snapshots.csv"]
+    if not files or (expected is not None and len(files) != expected):
+        raise ValueError(f"Found {len(files)} completed files, expected {expected or 'at least one'}")
+    panel = []
+    grid = None
+    for path in files:
+        frame = pd.read_csv(path)
+        if frame.source.nunique() != 1:
+            raise ValueError(f"Expected one asset in {path}")
+        settings = set(frame.setting)
+        if grid is not None and settings != grid:
+            raise ValueError("Candidate grids differ across files")
+        grid = settings
+        daily = daily_scores(frame)
+        daily["asset"] = frame.source.iloc[0].split("_")[0]
+        panel.append(daily)
+    panel = pd.concat(panel, ignore_index=True)
+    if panel.duplicated(["asset", "day", "setting"]).any():
+        raise ValueError("Overlapping input files for one asset")
+    return panel
+
+
+def rank(history, validation):
+    def aggregate(part):
+        # Equal weight per asset, then per available day within asset.
+        return part.groupby(["asset", "setting"]).quality.mean().groupby("setting").mean()
+    table = pd.DataFrame({"history": aggregate(history), "validation": aggregate(validation)})
+    table["score"] = (table.history + table.validation) / 2
+    table["mixed"] = pd.concat([history, validation]).groupby("setting").mixed.max()
+    table["eligible"] = (table.mixed == 0) & (table.validation > 0) & (table.history > 0)
+    return table.reset_index().sort_values(["eligible", "score", "validation", "setting"],
+                                           ascending=[False, False, False, True])
+
+
+def evaluate(panel, train=10, valid=2):
+    calendar = pd.DatetimeIndex(panel.day.unique()).sort_values()
+    selections, tests, rankings = [], [], []
+    frozen = None
+    for mode, step in [("expanding", 1), ("rolling", 1), ("static", 1), ("expanding_2day", 2)]:
+        if len(calendar) < train + valid + step:
+            if step == 2:
+                continue
+            raise ValueError(f"Need at least {train + valid + 1} sessions, found {len(calendar)}")
+        for number, (h, v, t) in enumerate(folds(calendar, train, valid, step, mode == "rolling"), 1):
+            if mode == "static":
+                h, v, ranking = frozen
+            else:
+                ranking = rank(panel[panel.day.isin(calendar[h])], panel[panel.day.isin(calendar[v])])
+                if mode == "expanding" and number == 1:
+                    frozen = h, v, ranking
+            if not ranking.iloc[0].eligible:
+                raise ValueError(f"No eligible candidate for {mode} fold {number}")
+            winner = ranking.iloc[0].setting
+            selections.append(dict(strategy=mode, fold=number, setting=winner,
+                                   history_start=calendar[h[0]], history_end=calendar[h[-1]],
+                                   history_sessions=len(h), validation_start=calendar[v[0]],
+                                   validation_end=calendar[v[-1]], test_start=calendar[t[0]],
+                                   test_end=calendar[t[-1]], selection_score=ranking.iloc[0].score))
+            rankings.append(ranking.assign(strategy=mode, fold=number))
+            test = panel[panel.day.isin(calendar[t]) & panel.setting.eq(winner)]
+            tests.append(test.assign(strategy=mode, fold=number))
+    return pd.DataFrame(selections), pd.concat(tests, ignore_index=True), pd.concat(rankings)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--expected-files", type=int)
+    parser.add_argument("--train", type=int, default=10)
+    parser.add_argument("--valid", type=int, default=2)
+    args = parser.parse_args()
+    panel = load_panel(args.root, args.expected_files)
+    selections, tests, rankings = evaluate(panel, args.train, args.valid)
+    out = args.root / datetime.now().strftime("walk_forward_%Y%m%d_%H%M%S_%f")
+    out.mkdir()
+    for name, frame in [("daily", panel), ("selections", selections),
+                        ("test_by_asset", tests), ("rankings", rankings)]:
+        frame.to_csv(out / f"{name}.csv", index=False)
+    summary = tests.groupby(["strategy", "day"])[
+        ["quality", "coverage", "zones", "noise", "both_sides"]].mean().groupby("strategy").mean()
+    summary["test_sessions"] = tests.groupby("strategy").day.nunique()
+    summary["folds"] = selections.groupby("strategy").size()
+    summary.to_csv(out / "summary.csv")
+    print(out, summary, sep="\n")
+
+
+if __name__ == "__main__":
+    main()
