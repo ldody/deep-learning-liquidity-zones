@@ -11,7 +11,7 @@ WIDTH = 2 * HALF + 1
 LOOKBACK = 100
 
 
-def masks(rows, centers, tick, banded):
+def masks(rows, centers, tick, banded, isin=None):
     delta = np.zeros((len(rows), 2, WIDTH + 1), np.int32)
     records = [(i, *zone) for i, row in enumerate(rows) for zone in json.loads(row)]
     clipped = 0
@@ -23,7 +23,7 @@ def masks(rows, centers, tick, banded):
         bounds = np.array([lo, hi])
         if banded:
             from tick_recovery import indices
-            coords = indices(bounds)
+            coords = indices(bounds, isin)
         else:
             coords = np.rint(bounds / tick)
         left, right = coords.astype(int) - centers[i] + HALF
@@ -64,10 +64,13 @@ def prepare(folder, setting, output, bar_label):
         raise ValueError(f"No usable windows or missing values for {asset}")
     close = x[:, -1, 3].copy()
     tick = float(info.Tick_step)
-    banded = cfg["protocol"].get("grid_version") == "rts11_band5_v1"
+    banded = "grid_version" in cfg["protocol"]
     if banded:
         from tick_recovery import indices
-        center = indices(close).astype(int)
+        from tick_recovery import version
+        if cfg["protocol"]["grid_version"] != version(asset):
+            raise ValueError("Unexpected tick grid")
+        center = indices(close, asset).astype(int)
     else:
         center = np.rint(close / tick).astype(int)
     x[:, :, :4] -= close[:, None, None]
@@ -75,7 +78,7 @@ def prepare(folder, setting, output, bar_label):
     v = x[:, :, 4]
     v -= v.min(axis=1, keepdims=True)
     v /= np.maximum(v.max(axis=1, keepdims=True), 1e-8)
-    y, clipped, total = masks(frame.intervals[keep], center, tick, banded)
+    y, clipped, total = masks(frame.intervals[keep], center, tick, banded, asset)
     audit = dict(asset=asset, setting=setting, bar_label=bar_label, source=str(folder),
                  snapshots=len(times), matched=len(x), clipped=clipped, intervals=total,
                  banded=banded, tick=tick, protocol=cfg["protocol"])

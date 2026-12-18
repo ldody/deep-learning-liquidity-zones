@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/models"))
-from tick_recovery import indices, euros, ASSETS
+from tick_recovery import indices, euros, ASSETS, EXTRA
 from liquidity import OffGridPrices
 from cluster_full import run
 
@@ -22,10 +22,12 @@ class RecoveryTest(unittest.TestCase):
 
     def test_both_books(self):
         with TemporaryDirectory() as temp:
-            for asset,center in zip(ASSETS,[0,3000]):
+            for asset,boundary in zip(ASSETS+EXTRA,[20,50,50,100,50,10,100]):
+                center=int(indices([boundary],asset)[0])
                 path=Path(temp)/(asset+"_final_LOB.parquet.gzip")
                 out=Path(temp)/asset
-                prices=euros(np.arange(center-12,center+12))
+                prices=euros(np.arange(center-12,center+12),asset)
+                np.testing.assert_array_equal(indices(prices,asset),np.arange(center-12,center+12))
                 data=pd.DataFrame(dict(index=pd.date_range("2023-10-18 09:00",periods=2,freq="min").repeat(24),
                     price=np.tile(prices,2),size=np.tile(np.arange(1,25),2),
                     side=(["Buy"]*12+["Sell"]*12)*2))

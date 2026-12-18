@@ -208,7 +208,11 @@ def worker(folder,out):
         raise ValueError("Book changed since fitting")
     asset,keys,latest,groups=load_book(path,cfg["start"],cfg["end"],cfg["limit"],cfg["per_day"],
                                       protocol["horizons"],cfg["stride"])
-    banded=protocol.get("grid_version")=="rts11_band5_v1"
+    banded="grid_version" in protocol
+    if banded:
+        from tick_recovery import version
+        if protocol["grid_version"] != version(asset.name):
+            raise ValueError("Unexpected tick grid")
     out.mkdir(parents=True,exist_ok=True)
     parts=[]
     for first in range(0,len(keys),100):

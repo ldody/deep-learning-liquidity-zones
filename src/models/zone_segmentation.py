@@ -143,7 +143,7 @@ def intervals(pred, assets, times, centers, meta):
         mask = assets[row] == info["asset"]
         if info["banded"]:
             from tick_recovery import euros
-            prices[:, mask] = euros(bounds[:, mask])
+            prices[:, mask] = euros(bounds[:, mask], info["asset"] if "protocol" in info else None)
         else:
             prices[:, mask] = bounds[:, mask] * info["tick"]
     return pd.DataFrame(dict(asset=assets[row], minute=pd.to_datetime(times[row], unit="ns"),

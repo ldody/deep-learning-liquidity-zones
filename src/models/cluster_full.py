@@ -81,10 +81,10 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
     grid = GRID
     if band_grid:
         import tick_recovery
-        if replay or path.name.split("_")[0] not in tick_recovery.ASSETS:
-            raise ValueError("Banded recovery requires an original Alstom or Eurofins book")
+        if replay:
+            raise ValueError("Banded recovery requires an original book")
         grid = GRID - {"legacy"}
-        protocol = dict(protocol, grid_version="rts11_band5_v1")
+        protocol = dict(protocol, grid_version=tick_recovery.version(path.name.split("_")[0]))
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(output / "worker.lock"), timeout=0), threadpool_limits(limits=1):
         signature = dict(source=path.name, size=path.stat().st_size, mtime=path.stat().st_mtime_ns,
@@ -151,7 +151,7 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
                         scores = list(compare(snap, fit_asset, prep, extra=side_partitions, current_only=band_grid,
                                               protocol=protocol, later=later, memberships=membership))
                         if band_grid:
-                            tick_recovery.restore(scores, membership)
+                            tick_recovery.restore(scores, membership, asset.name)
                         saved.append(pd.DataFrame(membership))
                 except OffGridPrices as exc:
                     if replay:
