@@ -71,14 +71,30 @@ def guarded(zones,total,length,rules):
 
 
 def select(zones, total, length, rules):
+    # Match Liquidity.score operation order exactly at floating-point cutoffs.
     qualified = [z for z in zones if z.width<=rules["max_ticks"] and
-                 z.mass>=rules["min_share"]*total and
-                 z.mass/z.width>rules["density"]*total/length]
+                 z.mass/total>=rules["min_share"] and
+                 z.mass/z.width*length/total>rules["density"]]
     kept = []
     for z in sorted(qualified,key=lambda z:(-z.mass/z.width,-z.mass,z.lo)):
         if all(z.hi+1<k.lo or k.hi+1<z.lo for k in kept):
             kept.append(z)
     return qualified,kept
+
+
+def overlap_share(sides):
+    """Count nested children and both endpoints of partial intersections once per side."""
+    affected=count=0
+    for zones in sides:
+        conflicts=set()
+        for a,b in combinations(sorted(zones,key=lambda z:(z.lo,-z.hi)),2):
+            if b.hi<=a.hi:
+                conflicts.add(b)
+            elif b.lo<=a.hi:
+                conflicts.update((a,b))
+        affected+=len(conflicts)
+        count+=len(zones)
+    return affected/count if count else 0.
 
 
 def describe(sides, prefix):
@@ -166,6 +182,10 @@ def replay(book, labels, valid=True):
         if not valid:
             details={k:np.nan for k in details}
         scores=measure(book,chosen)
+        share=overlap_share(eligible)
+        scores["eligible_affected_share"]=share if valid and any(eligible) else np.nan
+        scores["eval_cluster"]=scores["quality"]*(1-share)
+        scores["eval_snapshot"]=0. if share else scores["quality"]
         # Freeze detection and use the same minutes for the entire persistence curve.
         common=all(np.isfinite(scores[f"elc_{h}m"]) for h in (1,5,15))
         scores["common_available"]=int(common)
@@ -193,7 +213,7 @@ def worker(folder,out):
     parts=[]
     for first in range(0,len(keys),100):
         src=folder/"chunks"/f"{first:06d}.parquet"
-        target=out/src.name
+        target=out/("adjusted_"+src.name)
         parts.append(target)
         if target.exists():
             continue
@@ -221,7 +241,10 @@ def worker(folder,out):
                         if not baseline and row["mode"]=="filter":
                             if not np.allclose([row["quality"],row["elc_5m"]],
                                                [ref.elc,ref.future_elc],atol=1e-8,rtol=0,equal_nan=True):
-                                raise ValueError(f"Reproduction failed at {minute} {setting}")
+                                raise ValueError(
+                                    f"Reproduction failed at {minute} {setting} in {src}: "
+                                    f"saved (elc, +5m)=({ref.elc}, {ref.future_elc}), "
+                                    f"replayed=({row['quality']}, {row['elc_5m']}), valid={valid}")
                             if valid and bool(row["raw_nested_pairs"]+row["raw_partial_pairs"])!=bool(ref.raw_overlap):
                                 raise ValueError("Raw overlap mismatch")
                         records.append(dict(day=minute.normalize(),setting=setting,

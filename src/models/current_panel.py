@@ -27,6 +27,13 @@ def evaluation_table(fixed,out):
     for name,row in fixed.iterrows():
         vals=[f"{row[k]:.3f}" if k=="silhouette" else f"{row[k]:.2f}" if k=="zones" else f"{row[k]*100:.2f}" for k,_ in fields]
         table.append("| "+name+" | "+" | ".join(vals)+" |")
+    try:
+        from eval_ranking import render
+        render(out/"ranked_eval.csv","October 2023   /   Ranked by raw snapshot-adjusted Eval")
+    except ImportError:
+        print("Rendering skipped. Run eval_ranking.py locally with matplotlib.")
+    else:
+        table[:0]=["# Ranking by adjusted score","","![All 32 settings ranked by Eval](eval_ranking.png)","","[Vector PDF](eval_ranking.pdf)",""]
     (out/"settings.md").write_text("\n".join(table)+"\n",encoding="utf8")
 
 

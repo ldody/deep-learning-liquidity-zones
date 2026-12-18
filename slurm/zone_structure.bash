@@ -9,7 +9,7 @@
 set -eo pipefail
 base=results/cluster_comparison/slurm_120621/full_33
 if [[ ${1:-} != worker && ${1:-} != report ]]; then
-    [[ ${1:-} =~ ^[0-9]+$ ]] || { echo "Usage: bash $0 RECOVERY_ARRAY_ID" >&2; exit 2; }
+    [[ ${1:-} =~ ^[0-9]+$ && $# -le 2 ]] || { echo "Usage: bash $0 RECOVERY_ARRAY_ID [RESUME_STRUCTURE_ID]" >&2; exit 2; }
     rec=results/recovery_$1
     [[ -s "$rec/panel/usable_minutes.csv" && -s "$rec/panel/comparison.csv" ]] || {
         echo "Wait for the recovery report under $rec/panel/" >&2; exit 1; }
@@ -23,11 +23,32 @@ if [[ ${1:-} != worker && ${1:-} != report ]]; then
             echo "Missing data in $folder" >&2; exit 1; }
         folders+=("$folder")
     done
+    tasks=0-38
+    run=new
+    if [[ $# == 2 ]]; then
+        run=$2
+        [[ $run =~ ^[0-9]+$ && -d results/structure_$run/books ]] || { echo "Unknown structure run" >&2; exit 2; }
+        missing=()
+        for i in "${!assets[@]}"; do
+            [[ -s results/structure_$run/books/${assets[i]}/daily.csv ]] || missing+=("$i")
+        done
+        tasks=$(IFS=,; echo "${missing[*]}")
+        echo "Incomplete indices: ${tasks:-none}"
+    fi
     if [[ ${DRY_RUN:-0} == 1 ]]; then printf '%s\n' "${folders[@]}"; exit 0; fi
-    job=$(sbatch --parsable --array="0-38%${MAX_PARALLEL:-10}" "$0" worker "${folders[@]}")
+    if [[ $run != new ]]; then
+        active=$(squeue -h -u "$USER" -n LOB_structure -o '%i')
+        [[ -z $active ]] || { echo "Wait for structure jobs to finish before resuming: $active" >&2; exit 1; }
+    fi
+    if [[ -z $tasks ]]; then
+        sbatch "$0" report "$run"
+        exit 0
+    fi
+    job=$(sbatch --parsable --array="$tasks%${MAX_PARALLEL:-10}" "$0" worker "$run" "${folders[@]}")
     job=${job%%;*}
-    echo "Structure array $job. Results in results/structure_$job/report"
-    sbatch --dependency=afterok:"$job" --kill-on-invalid-dep=yes "$0" report "$job"
+    if [[ $run == new ]]; then run=$job; fi
+    echo "Structure array $job. Results in results/structure_$run/report"
+    sbatch --dependency=afterok:"$job" --kill-on-invalid-dep=yes "$0" report "$run"
     exit 0
 fi
 cd "$SLURM_SUBMIT_DIR"
@@ -37,9 +58,11 @@ module load Python/3.10.4-GCCcore-12.2.0
 source .venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 if [[ $1 == worker ]]; then
-    shift
+    run=$2
+    if [[ $run == new ]]; then run=${SLURM_ARRAY_JOB_ID:?}; fi
+    shift 2
     folders=("$@")
     folder=${folders[${SLURM_ARRAY_TASK_ID:?}]}
-    exec .venv/bin/python -B -u src/models/zone_structure.py "$folder" "results/structure_${SLURM_ARRAY_JOB_ID:?}/books/${folder##*/}"
+    exec .venv/bin/python -B -u src/models/zone_structure.py "$folder" "results/structure_$run/books/${folder##*/}"
 fi
 exec .venv/bin/python -B -u src/models/structure_report.py "results/structure_$2/books" "results/structure_$2/report" --expected 39

@@ -1,5 +1,40 @@
 # Deep Learning for Liquidity Zone Detection and Prediction
 
+## Rolling reconstruction of current liquidity zones
+
+See [ANN prediction methodology](ANN_PREDICTION.md) for the exact folds, loss, architecture comparison, proposed ML and pivot benchmarks, and reporting checklist.
+
+Use `slurm/ANN_zones.bash` for the one-minute segmentation experiment. The task estimates the zones present during the last observed candle from OHLCV alone. Future zone forecasting would require a separate time shift and evaluation.
+
+### Launch from the repository root
+
+First choose one exact setting from the completed clustering grid and confirm how the data vendor labels candles. The example assumes recovery array 120714, end-labelled bars and an illustrative setting. Replace the setting before the paper run.
+
+```bash
+bash slurm/ANN_zones.bash pilot 120714 kmeans_k10 end
+# After pilot.csv exists, substitute the numeric cache array ID printed in Output
+bash slurm/ANN_zones.bash continue CACHE_ARRAY_ID
+```
+
+Alternatively use `full` in place of `pilot` to launch all ten folds. The wrapper uses the original slurm_120621/full_33 books and the two recovered books. Each of 39 jobs reads one snapshots.csv once and caches one target. The pilot schedules six workers on fold zero. Continue reuses the cache and fold zero, scheduling the remaining 54 workers. Keep the code and settings unchanged between stages. Use a new pilot if tuning changes them. Monitor with `watch -n 30 'squeue -r -u "$USER" -n ANN_zones'`. Logs use ANN_zones_JOB_TASK.out and .err. Each task requests four CPUs, 12 GiB and 59 minutes. Set CAP=3 before the bash command to lower the default six concurrent workers per array.
+
+### Targets and splits
+
+- For a book timestamp rounded down to minute t, use the bar stamped t for `start` or t+1 minute for `end`. Both describe the completed minute. The book can precede the final trade within that minute. Interpret results as retrospective reconstruction. Verify the convention before interpreting scores.
+- Use 100 consecutive observed bars, allowing previous sessions for history. Forward-fill closing prices, fill missing open, high and low with the same bar's close, and missing volume with zero. Center prices on the last close and divide by the asset's configured one-minute radius. Min-max scale volume within each window. Verify the radius was available ex ante for any prospective claim.
+- Use successful single-side interval assignments from the selected setting's saved intervals. Empty valid snapshots remain negatives. Exclude failed or mixed-side fits and unmatched or insufficient windows. No additional clustering or alternative structural postprocessing runs here. For each side, take the union of inclusive price intervals on a grid of 257 ticks centered on the close. Use the recovered banded tick scale for Alstom and Eurofins. Inspect clipped interval counts in run.json. Contiguous positive ticks form one zone, so touching and nested intervals on the same side lose separate identities. The two sides are independent and can overlap.
+- Pool available assets across the 22 October sessions. Zero-based fold i trains on sessions i through i+9, validates on i+10 and i+11 and tests on i+12. Advance by one session for ten rolling folds. Fit from scratch. Freeze the target definition before comparison. Selecting it using the full October results makes this a conditional reconstruction study. Reserve later data for independent confirmation.
+
+### Model comparison
+
+The baseline estimates training frequency per side and tick. Neural candidates use a 64-unit MLP, a temporal CNN (16 then 32 filters), a 24-unit GRU on four-bar averages, a CNN-GRU and a CNN-GRU with learned softmax attention over 25 time steps. The hybrids use 16 convolution filters followed by pooling and 24 GRU units. Each neural head uses 64 ReLU units then 514 logits with initial bias -3. Apply independent sigmoid probabilities.
+
+Use Adam at 0.001, batch 512, seed 42 and at most ten epochs. Minimize mean binary cross entropy plus one minus soft Dice per sample, pooling both sides with smoothing constant one. Restore the lowest validation loss after two consecutive epochs without improvement. Check the 47-minute training budget at batch boundaries and retain only completed epochs. Validation, inference and export can still exceed the remaining time. Inspect budget_stop and epochs in folds.csv. The scheduler enforces the hard limit. A task without a finite completed epoch fails.
+
+Choose the threshold maximizing pooled validation tick F1 from 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7 and 0.8, breaking ties toward lower thresholds. No architecture-specific search is performed. Report mean test F1 across folds with sample standard deviation, IoU, precision, recall and mean absolute error of the total number of zones per minute. Undefined ratios are scored zero. These scores measure agreement with the chosen clustering labels. ECL and overlap assess the upstream label definition.
+
+Outputs live in `results/ann_zones/CACHE_ARRAY_ID/`. Inspect ranking.csv, folds.csv and each model/fold's assets.csv, scores.csv, run.json and zones.csv.gz. The latter contains predicted euro intervals. predictions.npz preserves empty minutes and packed reference and predicted maps. Neural runs also write history.csv and best.weights.h5. A pilot ranking contains only one test day. Use the pilot for runtime and data checks and keep its test scores out of tuning decisions.
+
 Research code for identifying **high-liquidity zones in full limit order book data**, studying their relationship with subsequent price dynamics, and predicting their future location from **OHLCV data alone** using machine learning and deep learning.
 
 The project combines market microstructure, unsupervised learning, time-series deep learning, statistical evaluation, and execution-oriented backtesting. It was developed as part of academic research and forms the basis of a research article currently in the publication process.
