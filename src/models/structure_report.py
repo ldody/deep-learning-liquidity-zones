@@ -117,27 +117,27 @@ def analyze(data,out):
     charts=[]
     has_scores="eval_cluster" in summary and summary.eval_cluster.notna().all()
     if has_scores:
-        from eval_ranking import render
-        ranked=summary.reset_index().query("setting != 'price_levels'").copy()
-        for col in ["quality","eval_snapshot","eval_cluster"]:
-            ranked["rank_"+col]=ranked.groupby("mode")[col].rank(method="min",ascending=False)
-        ranked.sort_values(["mode","rank_eval_cluster"]).to_csv(out/"ranked_scores.csv",index=False)
+        from eval_ranking import render, comparison
+        order=comparison(summary.reset_index())
+        ranked=summary.reset_index().merge(order[["setting","rank"]],on="setting")
+        ranked=ranked[ranked["mode"].isin(["filter","guarded"])].sort_values(["rank","mode"])
+        ranked.rename(columns={"rank":"rank_guarded"}).to_csv(out/"ranked_scores.csv",index=False)
         try:
-            render(out/"metrics.csv",f"October 2023   /   Test securities = {test.asset.nunique()}   /   Ranked by cluster-adjusted Eval")
+            render(out/"metrics.csv",f"October 2023   /   {test.asset.nunique()} assets   /   10 test days")
         except ImportError:
             print("Install matplotlib to render ranking figures locally.")
         else:
-            charts=[f"![{m} ranking](ranking_{m}.png)" for m in ("filter","guarded","merge")]
+            charts=["![Filter and Guarded Eval ranked by Guarded](ranking_comparison.png)"]
     show=["raw_any_nested","raw_pooled_child_share","raw_any_partial","raw_any_adjacent",
           "raw_any_overlap","eligible_any_overlap","eligible_any_conflict","zones","quality","eval_raw","eval_eligible","strict_elc","top10_quality","elc_5m"]
     if has_scores:
-        show.extend(["eligible_affected_share","eval_snapshot","eval_cluster"])
-    lines=["# Matched test results","", "Snapshot and cluster scores use eligible candidates before conflict resolution. "
-           "Each minute is weighted by either no overlap (0 or 1) or the fraction of unaffected clusters. "
+        show.extend(["eligible_affected_share","eval_cluster"])
+    lines=["# Matched test results","", "Adjusted Eval averages minute-level ELC multiplied by the unaffected fraction of eligible clusters before conflict resolution. "
            "Nested children and both participants in partial overlaps count once each. "
-           "Charts show percentage points and exclude the single-price benchmark.","", *charts, "", "Fractions except mean zone count. Child share pools distinct children over raw clusters. Eval is mean quality times one minus mean overlap incidence at the indicated stage. Other rates average dates equally.","",
+           "Charts show percentage points and exclude the single-price benchmark.","", *charts, "", "Fractions except mean zone count. Child share pools distinct children over raw clusters. The secondary eval_raw and eval_eligible columns use mean ELC times one minus mean overlap incidence at the indicated stage. Other rates average dates equally.","",
            "| Model | Rule | "+" | ".join(show)+" |","|---|---|"+"---:|"*len(show)]
-    for (name,mode),row in summary.iterrows():
+    display=ranked.set_index(["setting","mode"]) if has_scores else summary
+    for (name,mode),row in display.iterrows():
         lines.append(f"| {name} | {mode} | "+" | ".join(f"{row[k]:.5f}" for k in show)+" |")
     (out/"results.md").write_text("\n".join(lines),encoding="utf8")
 
