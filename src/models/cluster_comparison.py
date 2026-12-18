@@ -39,7 +39,7 @@ def candidates(tick):
             yield f"dbscan_eps{eps}_samples{m}", DBSCAN(eps=eps, min_samples=m)
 
 
-def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None, protocol=None, later=None, memberships=None):
+def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None, protocol=None, later=None, memberships=None, current_only=False):
     tick = asset["Tick_step"]
     frame = (preprocessor or ClusteringPreprocess()).LOB_preprocessing(snapshot, asset)
     # Preprocessing appends extra local peaks. Score each original level once.
@@ -61,9 +61,11 @@ def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None, prot
     volumes = levels["size"].to_numpy(float)
     coords = features[levels.index][:, [0, 2]]
     distances = cdist(coords, coords)
-    legacy = HDBSCAN_model(tick).distances(raw)
+    legacy = None if current_only else HDBSCAN_model(tick).distances(raw)
     def partitions():
         for key, model in candidates(tick):
+            if current_only and key == "legacy":
+                continue
             if cached is not None and key != "legacy":
                 continue
             yield key, model.fit_predict(legacy if key == "legacy" else features), "ok"
@@ -97,7 +99,7 @@ def compare(snapshot, asset, preprocessor=None, *, extra=None, cached=None, prot
                    volume_coverage=volumes[keep].sum()/volumes.sum(),
                    mixed_side_zones=len(mixed),
                    sides_scored=len(scores), within_side_silhouette=np.mean(scores) if scores else np.nan,
-                   agreement_with_legacy=agreement(reference, labels))
+                   agreement_with_legacy=np.nan if current_only else agreement(reference, labels))
         if cached is not None and key == "legacy":
             # Reference labels are needed for ARI and were never exported.
             previous = next(row for row in cached if row["setting"] == "legacy")

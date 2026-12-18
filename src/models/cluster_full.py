@@ -77,12 +77,19 @@ def save_csv(frame, path):
     os.replace(temporary, path)
 
 
-def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=1, replay=None):
+def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=1, replay=None, band_grid=False):
+    grid = GRID
+    if band_grid:
+        import tick_recovery
+        if replay or path.name.split("_")[0] not in tick_recovery.ASSETS:
+            raise ValueError("Banded recovery requires an original Alstom or Eurofins book")
+        grid = GRID - {"legacy"}
+        protocol = dict(protocol, grid_version="rts11_band5_v1")
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(output / "worker.lock"), timeout=0), threadpool_limits(limits=1):
         signature = dict(source=path.name, size=path.stat().st_size, mtime=path.stat().st_mtime_ns,
                          start=start, end=end, limit=limit, per_day=per_day, seed=SEED,
-                         grid=sorted(GRID), starts=STARTS, protocol=protocol, stride=stride, replay=str(replay),
+                         grid=sorted(grid), starts=STARTS, protocol=protocol, stride=stride, replay=str(replay),
                          assets_mtime=(Path(__file__).resolve().parents[2] / "data/assets.csv").stat().st_mtime_ns)
         if replay:
             prior = json.loads((replay / "config.json").read_text())
@@ -138,8 +145,13 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
                             valid = row["fit_status"] == "ok" and not row["mixed_side_zones"]
                             row.update(evaluator.score(levels[row["setting"]].to_numpy(), valid))
                     else:
-                        scores = list(compare(snap, asset, prep, extra=side_partitions,
+                        fit_asset = asset
+                        if band_grid:
+                            snap, later, fit_asset = tick_recovery.transform(snap, later, asset)
+                        scores = list(compare(snap, fit_asset, prep, extra=side_partitions, current_only=band_grid,
                                               protocol=protocol, later=later, memberships=membership))
+                        if band_grid:
+                            tick_recovery.restore(scores, membership)
                         saved.append(pd.DataFrame(membership))
                 except OffGridPrices as exc:
                     if replay:
@@ -152,7 +164,7 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
                         raise
                     skipped.append((minute, str(exc)))
                     continue
-                if len(scores) != len(GRID) or {r["setting"] for r in scores} != GRID:
+                if len(scores) != len(grid) or {r["setting"] for r in scores} != grid:
                     raise ValueError(f"Incomplete grid at {minute}")
                 rows.extend(dict(r, minute=minute, snapshot=last, source=path.name) for r in scores)
             temp = cache.with_suffix(".tmp")
@@ -170,14 +182,14 @@ def run(path, start, end, output, limit=0, per_day=0, protocol=PROTOCOL, stride=
             raise ValueError("No observed minutes in the requested period")
         data = pd.concat([pd.read_csv(p) for p in parts], ignore_index=True)
         skipped = pd.concat([pd.read_csv(p) for p in omissions], ignore_index=True)
-        if len(data) != (len(keys)-len(skipped))*len(GRID):
+        if len(data) != (len(keys)-len(skipped))*len(grid):
             raise ValueError("Incomplete checkpoint set")
         save_csv(skipped, output / "skipped.csv")
         if data.empty:
             raise ValueError("No eligible snapshots. Inspect skipped.csv and verify Tick_step.")
         save_csv(data.groupby("setting").mean(numeric_only=True).reset_index(), output / "summary.csv")
         save_csv(data, output / "snapshots.csv")
-        info = dict(source=path.name, protocol=protocol, settings=len(GRID),
+        info = dict(source=path.name, protocol=protocol, settings=len(grid),
                     off_grid=int(skipped.reason.str.startswith("Off-grid prices", na=False).sum()) if len(skipped) else 0,
                     minutes=data.minute.nunique(), skipped=len(skipped),
                     fit_status=data.fit_status.value_counts().to_dict())
@@ -197,10 +209,11 @@ if __name__ == "__main__":
     parser.add_argument("--per-day", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--replay", type=Path)
+    parser.add_argument("--band-grid", action="store_true")
     args = parser.parse_args()
     if args.stride < 1:
         parser.error("Stride must be positive")
     if args.max_ticks < 1 or not np.isfinite(args.density) or args.density < 1:
         parser.error("Require positive width and finite density >= 1")
     run(args.book, args.start, args.end, args.output, args.limit, args.per_day,
-        dict(PROTOCOL, max_ticks=args.max_ticks, density=args.density), args.stride, args.replay)
+        dict(PROTOCOL, max_ticks=args.max_ticks, density=args.density), args.stride, args.replay, args.band_grid)
