@@ -13,7 +13,7 @@ LOOKBACK = 100
 
 def masks(rows, centers, tick, banded, isin=None):
     delta = np.zeros((len(rows), 2, WIDTH + 1), np.int32)
-    records = [(i, *zone) for i, row in enumerate(rows) for zone in json.loads(row)]
+    records = [(i, *zone) for i, row in enumerate(rows) for zone in (json.loads(row) if isinstance(row,str) else row)]
     clipped = 0
     if records:
         i, side, lo, hi, _ = np.asarray(records).T
@@ -47,6 +47,31 @@ def prepare(folder, setting, output, bar_label):
     if len(frame) != done["minutes"] or frame.minute.duplicated().any():
         raise ValueError("Incomplete or duplicate snapshot rows")
     frame = frame[(frame.fit_status == "ok") & (frame.mixed_side_zones == 0)]
+    write_cache(folder, setting, output, bar_label, cfg, asset, info, frame)
+
+
+def prepare_guarded(folder, output, bar_label):
+    from tick_recovery import GRIDS, version
+    asset = folder.name
+    info = pd.read_csv("data/assets.csv", index_col="ISIN").loc[asset]
+    minutes = pd.read_parquet(folder/"minutes.parquet").set_index("minute").sort_index()
+    zones = pd.read_parquet(folder/"zones.parquet")
+    counts = zones.groupby("minute").size().reindex(minutes.index, fill_value=0)
+    if (not minutes.index.is_unique or counts.sum()!=len(zones)
+            or not counts.eq(minutes.zones).all() or minutes.index.normalize().nunique()!=22):
+        raise ValueError(f"Inconsistent guarded export for {asset}")
+    intervals = {t: [] for t in minutes.index[minutes.valid]}
+    for t,side,lo,hi,mass in zones[["minute","side","lower","upper","mass"]].itertuples(index=False,name=None):
+        intervals[t].append((side,lo,hi,mass))
+    frame = pd.DataFrame(dict(minute=list(intervals), intervals=list(intervals.values())))
+    protocol = {"mode":"guarded"}
+    if asset in GRIDS:
+        protocol["grid_version"] = version(asset)
+    cfg = dict(start="2023-10-02", end="2023-10-31", protocol=protocol)
+    write_cache(folder, "gmm_k10_diag_guarded", output, bar_label, cfg, asset, info, frame)
+
+
+def write_cache(folder, setting, output, bar_label, cfg, asset, info, frame):
     times = pd.DatetimeIndex(frame.minute)
     bars = pd.read_csv(f"data/raw/OHLCV/{info.RIC}_OHLCV.csv", index_col="Local Time",
                        parse_dates=True).sort_index()
@@ -95,4 +120,8 @@ if __name__ == "__main__":
     p.add_argument("setting")
     p.add_argument("output", type=Path)
     p.add_argument("--bar-label", choices=["start", "end"], required=True)
-    prepare(**vars(p.parse_args()))
+    args = p.parse_args()
+    if args.setting == "gmm_k10_diag_guarded":
+        prepare_guarded(args.folder, args.output, args.bar_label)
+    else:
+        prepare(**vars(args))

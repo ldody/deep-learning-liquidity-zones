@@ -13,6 +13,10 @@ models=(frequency mlp cnn gru cnn_gru attention)
 
 zone_book() {
     local asset=$1 recovery=$2
+    if [[ $3 == gmm_k10_diag_guarded ]]; then
+        echo "results/guarded_$recovery/$asset"
+        return
+    fi
     case "$asset" in
         FR0010220475|FR0014000MR3) echo "results/recovery_${recovery}/books/$asset" ;;
         FR0000125007|FR0000125486|FR0010908533|FR0011981968|FR0000051807)
@@ -40,7 +44,12 @@ if [[ $1 == pilot || $1 == full || $1 == continue ]]; then
         mapfile -t assets < <(cut -d, -f2 data/assets.csv | tail -n +2)
         [[ ${#assets[@]} == 39 ]] || exit 1
         for asset in "${assets[@]}"; do
-            book=$(zone_book "$asset" "$rec")
+            book=$(zone_book "$asset" "$rec" "$setting")
+            if [[ $setting == gmm_k10_diag_guarded ]]; then
+                [[ -s $book/zones.parquet && -s $book/minutes.parquet ]] ||
+                    { echo "Missing guarded export $book"; exit 1; }
+                continue
+            fi
             if [[ $book == */structure_120730_grid_v1/* ]]; then
                 [[ -s results/structure_120730_grid_v1/books/$asset/verified ]] ||
                     { echo "Wait for grid recovery of $asset"; exit 1; }
@@ -72,7 +81,7 @@ runner=(.venv/bin/python -B -u src/models/zone_segmentation.py)
 case "$1" in
     cache)
         isin=$(awk -F, -v row="$((SLURM_ARRAY_TASK_ID+2))" 'NR==row {print $2}' data/assets.csv)
-        book=$(zone_book "$isin" "$2")
+        book=$(zone_book "$isin" "$2" "$3")
         exec .venv/bin/python -B -u src/models/zone_dataset.py "$book" "$3" "results/ann_zones/$SLURM_ARRAY_JOB_ID/cache" --bar-label "$4" ;;
     train)
         id=${SLURM_ARRAY_TASK_ID:?}
@@ -80,5 +89,5 @@ case "$1" in
     report)
         "${runner[@]}" "$2" report --nfolds "$3"
         if [[ $3 == 1 ]]; then cp "$2/ranking.csv" "$2/pilot.csv"; fi ;;
-    *) echo "Use bash slurm/ANN_zones.bash pilot RECOVERY_ID SETTING start|end"; exit 1 ;;
+    *) echo "Use bash slurm/ANN_zones.bash pilot EXPORT_OR_RECOVERY_ID SETTING start|end"; exit 1 ;;
 esac

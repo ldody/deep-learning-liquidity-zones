@@ -89,7 +89,7 @@ def fit(args, name, train, valid, test, folder):
     tf.keras.backend.clear_session()
     tf.keras.utils.set_random_seed(42)
     model = network(tf, name, args.lr)
-    deadline = START + args.minutes * 60
+    deadline = (time.monotonic() if args.model == "all" else START) + args.minutes * 60
 
     class Budget(tf.keras.callbacks.Callback):
         timed_out = False
