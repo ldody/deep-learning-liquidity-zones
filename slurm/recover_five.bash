@@ -56,7 +56,8 @@ book=$root/fits/$isin
 dest=$root/books/$isin
 echo "$1 $isin"
 if [[ $1 == fit ]]; then
-    exec "${py[@]}" src/models/cluster_full.py "data/processed/FOB/LOB/${isin}_final_LOB.parquet.gzip" +        --start 2023-10-02 --end 2023-10-31 --band-grid --output "$book"
+    input="data/processed/FOB/LOB/${isin}_final_LOB.parquet.gzip"
+    exec "${py[@]}" src/models/cluster_full.py "$input" --start 2023-10-02 --end 2023-10-31 --band-grid --output "$book"
 fi
 [[ $1 == replay && -s "$book/complete.json" ]] || { echo "Incomplete fit $isin"; exit 1; }
 "${py[@]}" - "$book/complete.json" <<'PY'
