@@ -7,8 +7,27 @@ import numpy as np
 import pandas as pd
 
 from cluster_full import GRID
+from eval_persistence import persistence, export
 from cluster_walk_forward import daily_scores
 from tick_recovery import ASSETS
+
+
+def evaluation_table(fixed,out):
+    """Descriptive product of matched test means, never a selection input."""
+    fixed=fixed.copy()
+    fixed["eval_raw"]=fixed.quality*(1-fixed.raw_overlap)
+    export(persistence(fixed,"raw_overlap",False),out,"eval_available",False)
+    fixed.to_csv(out/"metrics.csv")
+    fixed.sort_values("eval_raw",ascending=False).to_csv(out/"ranked_eval.csv")
+    fields=[("quality","ELC"),("eval_raw","Eval"),("coverage","Volume"),("span","Span"),("zones","Zones"),
+            ("both_sides","Both"),("raw_overlap","Overlap"),("silhouette","Silhouette"),
+            ("future_elc_1m","ELC +1"),("future_elc","ELC +5"),("future_elc_15m","ELC +15")]
+    table=["| Configuration | "+" | ".join(label for _,label in fields)+" |",
+           "|---|"+"---:|"*len(fields)]
+    for name,row in fixed.iterrows():
+        vals=[f"{row[k]:.3f}" if k=="silhouette" else f"{row[k]:.2f}" if k=="zones" else f"{row[k]*100:.2f}" for k,_ in fields]
+        table.append("| "+name+" | "+" | ".join(vals)+" |")
+    (out/"settings.md").write_text("\n".join(table)+"\n",encoding="utf8")
 
 
 def evaluate(panel, out):
@@ -26,7 +45,7 @@ def evaluate(panel, out):
     minutes.to_csv(out/"usable_minutes.csv")
     test = panel[panel.day.isin(dates[12:])]
     fixed = test.groupby(["day","setting"]).mean(numeric_only=True).groupby("setting").mean()
-    fixed.to_csv(out/"metrics.csv")
+    evaluation_table(fixed,out)
     test.groupby(["asset","setting"]).mean(numeric_only=True).to_csv(out/"by_asset.csv")
 
     def means(idx):
@@ -60,16 +79,8 @@ def evaluate(panel, out):
     summary=choices.groupby(["rule","strategy"])
     report=summary.mean(numeric_only=True).drop(columns="fold")
     report["feasible_folds"]=summary.setting.count()
+    report["eval_raw"]=report.quality*(1-report.raw_overlap)
     report.to_csv(out/"comparison.csv")
-    fields=[("quality","ELC"),("coverage","Volume"),("span","Span"),("zones","Zones"),
-            ("both_sides","Both"),("raw_overlap","Overlap"),("silhouette","Silhouette"),
-            ("future_elc_1m","+1"),("future_elc","+5"),("future_elc_15m","+15")]
-    table=["| Configuration | "+" | ".join(label for _,label in fields)+" |",
-           "|---|"+"---:|"*len(fields)]
-    for name,row in fixed.iterrows():
-        vals=[f"{row[k]:.3f}" if k=="silhouette" else f"{row[k]:.2f}" if k=="zones" else f"{row[k]*100:.2f}" for k,_ in fields]
-        table.append("| "+name+" | "+" | ".join(vals)+" |")
-    (out/"settings.md").write_text("\n".join(table)+"\n",encoding="utf8")
     print("Test assets",test.asset.nunique(),"asset-days",test.groupby(["asset","day"]).ngroups)
     print(choices.groupby(["strategy","rule","setting"]).size())
     print(report[["quality","raw_overlap","feasible_folds"]])
