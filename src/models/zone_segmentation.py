@@ -45,27 +45,30 @@ def load(cache, fold, expected):
     return data, metadata
 
 
-def network(tf, name, lr):
+def network(tf, name, lr, **cfg):
     L = tf.keras.layers
-    inputs = tf.keras.Input((LOOKBACK, 5))
+    inputs = tf.keras.Input((cfg.get("lookback", LOOKBACK), 5))
     x = inputs
     if name == "mlp":
-        x = L.Dense(64, activation="relu")(L.Flatten()(x))
+        x = L.Dense(cfg.get("dense", 64), activation="relu")(L.Flatten()(x))
     else:
         if name == "gru":
-            x = L.AveragePooling1D(4)(x)
+            x = L.AveragePooling1D(4, padding="same")(x)
         else:
-            x = L.Conv1D(16, 5, strides=2, activation="relu", padding="same")(x)
-            x = L.MaxPooling1D(2)(x)
+            x = L.Conv1D(cfg.get("filters",16), cfg.get("kernel",5), strides=2, activation="relu", padding="same")(x)
+            x = L.MaxPooling1D(2, padding="same")(x)
         if name == "cnn":
             x = L.Conv1D(32, 3, activation="relu")(x)
             x = L.GlobalAveragePooling1D()(x)
         else:
-            x = L.GRU(24, return_sequences=name == "attention")(x)
+            if cfg.get("layers",1)==2:
+                x = L.GRU(cfg["units"], return_sequences=True)(x)
+            x = L.GRU(cfg.get("units",24), return_sequences=name == "attention")(x)
             if name == "attention":
                 weights = L.Softmax(axis=1)(L.Dense(1)(x))
                 x = L.Flatten()(L.Dot(axes=1)([weights, x]))
-    x = L.Dense(64, activation="relu")(x)
+    x = L.Dense(cfg.get("dense", 64), activation="relu")(x)
+    x = L.Dropout(cfg.get("dropout",0.))(x)
     logits = L.Reshape((2, WIDTH))(L.Dense(2 * WIDTH, bias_initializer=tf.keras.initializers.Constant(-3.))(x))
     model = tf.keras.Model(inputs, logits)
 
@@ -77,7 +80,8 @@ def network(tf, name, lr):
         hit = tf.reduce_sum(y * p, axis=(1, 2))
         return tf.reduce_mean(bce, axis=(1, 2)) + 1 - (2 * hit + 1) / (total + 1)
 
-    model.compile(tf.keras.optimizers.Adam(learning_rate=lr), loss=loss)
+    optimizer = getattr(tf.keras.optimizers, cfg.get("optimizer","Adam"))
+    model.compile(optimizer(learning_rate=lr), loss=loss)
     return model
 
 

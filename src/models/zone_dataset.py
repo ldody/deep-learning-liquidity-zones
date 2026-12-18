@@ -8,7 +8,7 @@ import pandas as pd
 
 HALF = 128
 WIDTH = 2 * HALF + 1
-LOOKBACK = 100
+LOOKBACK = 150
 
 
 def masks(rows, centers, tick, banded, isin=None):
@@ -106,7 +106,7 @@ def write_cache(folder, setting, output, bar_label, cfg, asset, info, frame):
     y, clipped, total = masks(frame.intervals[keep], center, tick, banded, asset)
     audit = dict(asset=asset, setting=setting, bar_label=bar_label, source=str(folder),
                  snapshots=len(times), matched=len(x), clipped=clipped, intervals=total,
-                 banded=banded, tick=tick, protocol=cfg["protocol"])
+                 radius=float(info["1min"]), banded=banded, tick=tick, protocol=cfg["protocol"])
     print(audit)
     output.mkdir(exist_ok=True, parents=True)
     np.savez(output / asset, x=x.astype("f"), y=np.packbits(y, axis=-1),

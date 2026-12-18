@@ -1,7 +1,7 @@
 pandas
 numpy
 filelock
-tensorflow
+tensorflow>=2.12
 scikit-learn
 matplotlib
 pyarrow
@@ -9,4 +9,4 @@ fastparquet
 tqdm
 hdbscan
 ta
-optuna
+optuna>=4
