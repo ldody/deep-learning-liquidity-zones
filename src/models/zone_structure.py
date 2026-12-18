@@ -274,7 +274,16 @@ def worker(folder,out):
     if counts.valid.sum()!=info["minutes"]*(3*len(SETTINGS)+1):
         raise ValueError("Incomplete membership replay")
     daily["asset"]=path.name.split("_")[0]
-    daily.reset_index().to_csv(out/"daily.csv",index=False)
+    if not counts.eval_cluster.eq(counts.valid).all() or not np.isfinite(daily.eval_cluster).all():
+        raise ValueError("Incomplete adjusted scores in replay checkpoints")
+    target = out / "daily.csv"
+    tmp = out / "daily.csv.tmp"
+    daily.reset_index().to_csv(tmp,index=False)
+    backup = out / "daily.before_adjustment.csv"
+    if target.exists() and not backup.exists():
+        from shutil import copyfile
+        copyfile(target, backup)
+    tmp.replace(target)
 
 
 if __name__=="__main__":

@@ -30,7 +30,15 @@ if [[ ${1:-} != worker && ${1:-} != report ]]; then
         [[ $run =~ ^[0-9]+$ && -d results/structure_$run/books ]] || { echo "Unknown structure run" >&2; exit 2; }
         missing=()
         for i in "${!assets[@]}"; do
-            [[ -s results/structure_$run/books/${assets[i]}/daily.csv ]] || missing+=("$i")
+            daily=results/structure_$run/books/${assets[i]}/daily.csv
+            # Old daily summaries cannot supply the per-minute overlap penalty.
+            if [[ ! -s $daily ]] || ! awk -F, '
+                NR==1 {for(i=1;i<=NF;i++) if($i=="eval_cluster") col=i; next}
+                !col || $col !~ /^[-+]?[0-9]*[.]?[0-9]+([eE][-+]?[0-9]+)?$/ {bad=1; exit}
+                END {exit (bad || !col || NR<2)}
+            ' "$daily"; then
+                missing+=("$i")
+            fi
         done
         tasks=$(IFS=,; echo "${missing[*]}")
         echo "Incomplete indices: ${tasks:-none}"
