@@ -15,3 +15,4 @@ WALK_FORWARD.md
 *.md
 CLUSTERING.md
 !ANN_PREDICTION.md
+*.tar.gz
