@@ -13,6 +13,13 @@ d=pd.read_csv(root/'report/daily.csv')
 d=d[(d.setting=='gmm_k10_diag')&(d['mode']=='guarded')]
 assert len(d)==858 and set(d.asset)==set(assets.index)
 days=sorted(d.day.unique())[12:]
+from reach_paths import paths, summarize
+import reach_hazard
+from first_passage import trace
+from contact_features import features
+hazard_frames=[]
+hazard_counts=[]
+path_frames=[]
 records=[]
 panels=[]
 sides=[]
@@ -26,14 +33,16 @@ for isin,a in assets.iterrows():
     ref=d[d.asset==isin].set_index('day').sort_index()
     assert chk.index.equals(ref.index)
     np.testing.assert_allclose(chk,ref[cols],atol=1e-8,rtol=0)
+    b=pd.read_csv('data/raw/OHLCV/'+a.RIC+'_OHLCV.csv',index_col='Local Time',parse_dates=True).sort_index()
+    traits=features(m,z,b,days[0])
     m=m.loc[days[0]:].copy()
+    thresholds=z.loc[z.minute<days[0],['distance_ticks','share']].median()
     z=z[z.minute>=days[0]].copy()
     m['day']=m.index.strftime('%Y-%m-%d')
     m['asset']=isin
     panels.append(m)
     for s,g in z.groupby('side'):
         sides.append(dict(asset=isin,side=s,n=len(g),minutes=len(m),**g[['width','distance_ticks','density','share','coverage']].sum()))
-    b=pd.read_csv('data/raw/OHLCV/'+a.RIC+'_OHLCV.csv',index_col='Local Time',parse_dates=True).sort_index()
     ix=m.index
     i=ix.get_indexer(z.minute)
     side=z.side.to_numpy()
@@ -109,8 +118,38 @@ for isin,a in assets.iterrows():
         for h in range(1,61):
             bar=b.reindex(stamp+pd.Timedelta(minutes=h))
             follow+=((follow==h-1)&(tm+h<1020)&np.isfinite((bar.Low+bar.High).to_numpy()))
-        records.append(pd.DataFrame(dict(asset=isin,minute=ix[ii],control=ix[jj],lag=lag,
+        endpoints={}
+        if lag == 1:
+            # Centers are recoverable only at minutes containing guarded zones.
+            mid=(price(center-spread/2)+price(center+spread/2))/2
+            quotes=pd.Series(mid,index=ix)
+            for label,idx,lo,hi in [('zone',ii,z.lower.to_numpy()[l],z.upper.to_numpy()[l]),
+                                    ('ref',jj,low,high)]:
+                endpoints.update(trace(b,stamp,idx,side[l],lo,hi,label))
+                def distance_to(target):
+                    return np.maximum(0,np.maximum(lo-target,target-hi))
+                initial=distance_to(mid[idx])
+                assert (initial>0).all()
+                for h in (1,5,15,30,60):
+                    delta=pd.Timedelta(minutes=h)
+                    last=quotes.reindex(ix[idx]+delta).to_numpy()
+                    endpoints[f'{label}_mid{h}']=100*(1-distance_to(last)/initial)
+                    endpoints[f'{label}_bp{h}']=10000*(initial-distance_to(last))/mid[idx]
+                    trade=b.Close.reindex(stamp[idx]+delta).to_numpy()
+                    endpoints[f'{label}_close{h}']=100*(1-distance_to(trade)/distance_to(close[idx]))
+            events, audit = reach_hazard.event_rows(m,z,b,ii,jj,
+                [(z.lower.to_numpy()[l],z.upper.to_numpy()[l]),(low,high)],
+                [real,ctrl],np.minimum(follow[ii],follow[jj]),side[l])
+            hazard_frames.append(events)
+            hazard_counts.append(dict(asset=isin,**audit))
+        path_frames.append(paths(b,stamp,ix,ii,jj,
+            [(z.lower.to_numpy()[l],z.upper.to_numpy()[l]),(low,high)],
+            [real,ctrl],np.minimum(follow[ii],follow[jj]),lag,isin))
+        records.append(pd.DataFrame(dict(**endpoints,**({k:v[l] for k,v in traits.items()} if lag==1 else {}),asset=isin,minute=ix[ii],control=ix[jj],lag=lag,
             side=side[l],distance=dist[l],width=w[l],density=z.density.to_numpy()[l],
+            origin_imbalance=m.imbalance.to_numpy()[ii],control_imbalance=m.imbalance.to_numpy()[jj],
+            share=z.share.to_numpy()[l],near=dist[l]<=thresholds.distance_ticks,
+            large=z.share.to_numpy()[l]>thresholds.share,
             real=real,ctrl=ctrl,follow=np.minimum(follow[ii],follow[jj]),
             logvol=np.log(vol[ii]/vol[jj]),imbalance=side[l]*(m.imbalance.to_numpy()[ii]-m.imbalance.to_numpy()[jj]),
             close_gap=(distance_close[l]-side[l]*(close[jj]-price(cnear)))/np.maximum(price(cnear+1)-price(cnear),1e-6))))
@@ -118,3 +157,5 @@ for isin,a in assets.iterrows():
 pd.concat(records,ignore_index=True).to_parquet(out/'pairs.parquet',index=False)
 pd.concat(panels).to_parquet(out/'minutes.parquet')
 pd.DataFrame(sides).to_csv(out/'sides.csv',index=False)
+summarize(path_frames,out)
+reach_hazard.report(hazard_frames,hazard_counts,out)

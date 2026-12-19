@@ -28,3 +28,14 @@ CLUSTERING.md
 
 !results/**/*.md
 !results/*.md
+
+!CLUSTERING_METHODS_PAPER.md
+!CLUSTERING_RESULTS_PAPER.md
+
+!results/depth_pilot/
+results/depth_pilot/books/
+!results/depth_pilot/report/
+!results/depth_pilot/report/REPORT.md
+*.md
+*.md
+*.md

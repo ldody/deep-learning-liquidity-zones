@@ -1,0 +1,6 @@
+panel,comparison,delta_pp,positive_days,p,block_p,p_holm,block_p_holm
+Local volume,largest minus smaller,0.1690865710442077,6,0.640625,0.625,0.83203125,1.0
+Local same-side volume,largest minus smaller,-0.5470224788831677,3,0.205078125,0.3125,0.8203125,1.0
+Nearest interval,same minus opposite,-0.4625217907449614,4,0.34375,0.4375,0.83203125,1.0
+Largest rival,same minus opposite,-0.21673407304108597,3,0.27734375,0.3125,0.83203125,1.0
+Closest rival to midpoint,same minus opposite,0.5284006185886481,7,0.0703125,0.25,0.3515625,1.0

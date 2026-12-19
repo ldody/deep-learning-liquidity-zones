@@ -7,6 +7,8 @@ The completed analysis covers 39 securities and 22 trading sessions. It compares
 | H1 - Liquidity concentration | [Clustering and validation](CLUSTERING.md) | [Selection, characterization and persistence](results/CLUSTERING_RESULTS.md) |
 | H2 - Price convergence | [Matched intervals](results/PRICE_CONVERGENCE.md) | [Reach rates and conditional logistic estimates](results/PRICE_CONVERGENCE_RESULTS.md) |
 
+[Conditional attraction](results/CLUSTERING_PAPER_APPENDIX.md#a12-conditional-attraction) compares matched contact across sizes, distances, densities, market conditions and persistence windows. [Figure 4](results/reach/conditional.pdf) shows the 15-minute results.
+
 ## Reproduce the tables and figures
 
 Use Python 3.10.4 from the repository root. Activate an isolated environment and run the following commands.
@@ -35,6 +37,6 @@ To use the original filename run `python reproduce.py --archive /path/to/guarded
 - [Combined ranking](results/report/ranking_comparison.pdf) compares Filter and Guarded across 32 settings.
 - [Walk-forward scores](results/adjusted_wf/folds.csv) record the selection decision and subsequent test score per fold.
 - [Robustness checks](results/review/REVIEW.md) include coverage, concentration, benchmark comparisons and statistical uncertainty.
-- [Price convergence](results/reach/reach.pdf) shows both timestamp conventions. Confirm the vendor convention before interpreting the results.
+- [Price convergence](results/reach/reach.pdf) uses end-labelled candles. The [five-minute comparison](results/reach/size_distance.csv) stratifies matched pairs by distance and relative volume.
 
 The written interpretation is specific to export 120875. The two walk-forward designs share the same test dates. The ANN and execution work is separate from these completed results and is never started by the reproduction command.

@@ -14,7 +14,7 @@ The intended panel covers 39 assets and 22 trading sessions from 2 to 31 October
 
 1. Choose a single exact clustering setting for all architectures. Archive the setting name, preprocessing and filtering rules, tick convention, selection criterion and selection dates with the run. See [clustering methodology](CLUSTERING.md). The upstream ECL and overlap measures evaluate label construction. ANN scores measure agreement with those labels.
 2. Export 120875 contains guarded GMM K10 diagonal zones for all 39 assets on all 22 dates. Seven assets use empirical price-dependent grids. Validate these conventions before prospective claims.
-3. [zone_dataset.py](src/models/zone_dataset.py) reads minutes.parquet and zones.parquet for each security. It verifies per-minute counts and unique timestamps. Exclude invalid fits and unmatched windows. Keep valid minutes with no detections as background examples. Report matched windows and clipped intervals from the current cache. Confirm the bar convention before final analysis.
+3. [zone_dataset.py](src/models/zone_dataset.py) reads minutes.parquet and zones.parquet for each security. It verifies per-minute counts and unique timestamps. Exclude invalid fits and unmatched windows. Keep valid minutes with no detections as background examples. Report matched windows and clipped intervals from the current cache. The four-security trade audit supports end-labelled bars. See results/reach/alignment.csv.
 4. For book minute $t$ rounded down, match the OHLCV timestamp $t$ for `start` or $t+1$ minute for `end`. Confirm the vendor convention, local clock and session boundaries before analysis. The runner takes exact matches and uses the available OHLCV rows without an additional intraday filter.
 
 **Selection risk.** If the clustering setting or asset radii were chosen using all October data, describe the results as conditional on that definition. For a prospective claim, freeze both using earlier data and evaluate on untouched later sessions. Choosing the winning architecture from the ten test days also calls for independent confirmation of its performance.
@@ -157,3 +157,49 @@ bash slurm/ANN_zones.bash resume "$CACHE_ID" 10
 ~~~
 
 Completed workers skip automatically. Interrupted trials restart from scratch. Never run simultaneous writers for a model and fold. Inspect ANN_zones_*.out and .err. Archive results/ann_study/<cache_id>/ranking.csv and folds.csv together with the commit, environment, cache metadata, per-fold assets.csv, scores.csv, predictions.npz, zones.csv.gz and tuning logs. Worker seconds cover only the final invocation. The report requires successful completion of all requested workers.
+
+## 10. Monitor training every 30 seconds
+
+Run this Bash block from the repository root on the login node. Replace `120931` with the **training array ID** printed at submission. Press Ctrl+C to stop monitoring. The jobs continue running.
+
+~~~bash
+JOB=120931
+models=(Frequency Pivot Logistic SVM MLP CNN GRU CNN-GRU Attention)
+
+while true; do
+    clear
+    date
+    printf '\n%-6s %-14s %-6s %-10s %-10s %-14s\n' \
+        "TASK" "MODEL" "FOLD" "TRIALS" "PROGRESS" "EPOCH"
+    echo "----------------------------------------------------------------"
+
+    for i in {0..89}; do
+        f="ANN_zones_${JOB}_${i}.err"
+        out="ANN_zones_${JOB}_${i}.out"
+        [ -f "$f" ] || continue
+
+        model=${models[$((i%9))]}
+        fold=$((i/9+1))
+        trials=$(grep -Ec 'Trial [0-9]+ (finished|pruned)' "$f" || true)
+        epoch=$(grep -oE 'Epoch [0-9]+/[0-9]+' "$out" 2>/dev/null | tail -1 || true)
+        count="$trials/30"
+        if (( i%9 < 2 )); then count="-"; fi
+
+        if grep -qE 'Traceback|OUT_OF_MEMORY|CANCELLED' "$f"; then
+            progress="ERROR"
+        elif grep -q "'model':" "$out" 2>/dev/null; then
+            progress="100%"
+        elif (( i%9 < 2 )); then
+            progress="Running"
+        else
+            progress="$((trials*100/30))%"
+        fi
+
+        printf "%-6s %-14s %-6s %-10s %-10s %-14s\n" \
+            "$i" "$model" "$fold" "$count" "$progress" "$epoch"
+    done
+    sleep 30
+done
+~~~
+
+The display numbers folds 1–10, corresponding to folders 0–9. Only tasks with an error log appear. Progress counts completed and pruned trials in this array's logs, so a resumed array excludes trials from earlier submissions. An active first trial can show 0%. Frequency and pivot points have no Optuna trials. Check final job states with `sacct -X -j "$JOB" --format=JobID,State,Elapsed,ExitCode` because log messages alone cannot confirm success.

@@ -1,0 +1,70 @@
+﻿<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liquidity zones | Conditional comparisons</title>
+<style>
+body{font:15px/1.5 system-ui;color:#183748;background:#f1f6f7;margin:auto;padding:2vw;max-width:1400px}h1{margin:0;font-size:30px}section{background:white;border:1px solid #d8e3e7;border-radius:12px;margin:18px 0;padding:18px;overflow:auto}
+#controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px}label{font-size:13px}select,button{border:1px solid #adc3ca;border-radius:5px;padding:7px;background:white;color:inherit}select{display:block;width:100%}button{cursor:pointer;margin-right:8px}button:hover,.active{background:#075d60;color:white}
+table{font-variant-numeric:tabular-nums;border-collapse:collapse;width:100%;white-space:nowrap}td,th{padding:8px;text-align:right;border-bottom:1px solid #dae6ea}th{font-size:13px;background:#e9f3f4}.warn{color:#9e4719}small{color:#486476}h2{font-size:18px;margin:0 0 10px}
+</style>
+<small>OCTOBER 2023 &nbsp; / &nbsp; 10 EVALUATION SESSIONS &nbsp; / &nbsp; GUARDED GMM</small>
+<h1>Does price move toward the zone?</h1>
+<p>Combine any filters below. All selected conditions must hold at detection. Each pair has equal weight. Gaps subtract the matched control from the zone.</p>
+<section><h2 id="status">Loading local observations...</h2>
+<table><thead><tr><th>Minutes</th><th>Pairs</th><th>Assets</th><th>Days</th><th>Hit %</th><th>Control %</th><th>Gap pp</th><th>Closer %</th><th>Control %</th><th>Gap pp</th><th>Reduction gap pp</th><th>Approach gap bp</th><th>bp/min gap</th></tr></thead><tbody id="rows"></tbody></table>
+<p>Hit means the candle range touched the interval. Closer means the midpoint ended nearer. Reduction scales movement by initial distance. Approach scales it by initial midpoint. Orange marks fewer than 500 pairs, 10 assets or 10 dates.</p>
+<button id="reset">Clear all</button><button id="example">Near, large, dense and persistent</button><button id="download" disabled>Save selected results as CSV</button></section>
+<section><h2>Conditions at detection</h2><div id="controls"></div></section>
+<p>Q1 is lowest. Rank 1 is largest by assigned volume. Local leadership requires a near focal zone with a nearby rival. Rival side is relative to the focal zone. Any includes unavailable histories. No excludes missing values. Empty combinations show zero pairs. These comparisons are descriptive. <a href="COMBINATIONS.md">Definitions and inference</a></p>
+<script>
+const fields=FIELDS,n=NROWS,stride=fields.length+2, horizons=[1,5,15,30,60]
+const labels=['Near midpoint','Large volume share','High density','Bid side','Own side leads depth','Own side leads zoned volume','Own side leads without focal','Crowded side','High concentration','High volatility','High turnover','Wide spread','Persistent 1 min','Persistent 3 min','Persistent 5 min','Persistent 10 min','Largest in book','Intervening zone','Nearby same side','Nearby opposite side','Largest nearby','Larger intervening zone','Closer opposite zone','Nearest rival same side','Largest rival same side','Closest to mid same side','Distance quartile','Size quartile','Density quartile','Book volume rank','Nearby rival count']
+const el=id=>document.getElementById(id)
+const selects=fields.map((key,i)=>{
+ const label=document.createElement('label'),s=document.createElement('select')
+ label.textContent=labels[i]
+ const options=key.endsWith('_Q')?['Q1','Q2','Q3','Q4']:key==='volume_rank'?['1','2','3+']:key==='near_rivals'?['0','1','2','3+']:['No','Yes']
+ s.add(new Option('Any',''))
+ options.forEach((v,j)=>s.add(new Option(v,j+Number(key.endsWith('_Q')||key==='volume_rank'))))
+ label.append(s);el('controls').append(label);s.onchange=update;return s
+})
+let bytes,values,csv
+function calculate(filters){
+ const results=horizons.map(()=>({pairs:0,assets:new Set(),days:new Set(),sum:new Float64Array(8)}))
+ outer:for(let i=0;i<n;i++){
+  let start=i*stride
+  for(const [k,v] of filters)if(bytes[start+k+2]!==v)continue outer
+  for(let j=0;j<5;j++){
+   const ptr=(j*n+i)*8
+   if(!Number.isFinite(values[ptr]))continue
+   const r=results[j];r.pairs++;r.days.add(bytes[start]);r.assets.add(bytes[start+1])
+   for(let k=0;k<8;k++)r.sum[k]+=values[ptr+k]
+  }
+ }
+ return results.map((r,j)=>{
+  let [a,b,c,d,e,f,g,h]=Array.from(r.sum,x=>x/r.pairs)
+  return [horizons[j],r.pairs,r.assets.size,r.days.size,a,b,a-b,c,d,c-d,e-f,g-h,(g-h)/horizons[j]]
+ })
+}
+function update(){
+ if(!values)return
+ const filters=[]
+ selects.forEach((s,i)=>{s.className=s.value?'active':'';if(s.value)filters.push([i,+s.value])})
+ const data=calculate(filters)
+ el('status').textContent=filters.length?filters.map(([k])=>labels[k]+' = '+selects[k].selectedOptions[0].text).join('  /  '):'All matched observations'
+ el('rows').innerHTML=data.map(row=>'<tr class="'+(row[1]<500||row[2]<10||row[3]<10?'warn':'')+'">'+row.map((v,j)=>'<td>'+(!Number.isFinite(v)?'—':j<4?v.toLocaleString('en-US'):v.toFixed(j>=10?3:2))+'</td>').join('')+'</tr>').join('')
+ const filter=filters.map(([k,v])=>fields[k]+'='+v).join(' & ')
+ csv='filters,h,pairs,assets,days,hit_zone,hit_control,hit_gap,closer_zone,closer_control,closer_gap,reduction_gap,approach_gap,speed_gap\n'+data.map(row=>[filter,...row.map(x=>Number.isFinite(x)?x:'')].join(',')).join('\n')
+ el('download').disabled=false
+}
+el('reset').onclick=()=>{selects.forEach(s=>s.value='');update()}
+el('example').onclick=()=>{selects.forEach((s,k)=>s.value=[0,1,2,13].includes(k)?'1':'');update()}
+el('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='selected.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+async function load(){
+ const raw=atob('PAYLOAD')
+ const stream=new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))
+ const buffer=await new Response(stream).arrayBuffer()
+ bytes=new Uint8Array(buffer,0,n*stride)
+ values=new Float32Array(buffer.slice(n*stride))
+ update()
+}
+load().catch(e=>el('status').textContent='Open in a current browser. '+e.message)
+</script></html>

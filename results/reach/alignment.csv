@@ -1,0 +1,5 @@
+ric,source,common,start,end
+SAF.PA,data/processed/FOB/FO/FR0000073272_20231002_FO.parquet.gzip,499,20,499
+STMPA.PA,data/processed/FOB/old/FO/NL0000226223_final_FO.parquet.gzip,10603,162,10595
+AIR.PA,data/processed/FOB/old/FO/NL0000235190_final_FO.parquet.gzip,10733,359,10723
+STLAM.PA,data/processed/FOB/old/FO/NL00150001Q9_final_FO.parquet.gzip,10381,151,10373

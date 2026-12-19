@@ -1,6 +1,6 @@
 # H1 | Liquidity-zone identification, corrected October panel
 
-**Decision.** Retain the ten-component diagonal Gaussian mixture with guarded merging as the clustering target. It won every rolling and expanding fold among the 32 settings under two rules. The ten test dates are shared. These results support stable identification, while statistical significance against a randomized order book remains untested.
+**H1 receives partial support.** The ten-component diagonal Gaussian mixture (GMM) with guarded merging was selected in all ten rolling windows and all ten expanding windows under adjusted Eval. Both designs tested the same dates. The unrestricted single-price benchmark achieved higher concentration with about three times as many intervals. We retain guarded GMM as a compact target for reconstruction. The evidence establishes consistency within October but leaves significance against a randomized book untested.
 
 ## Panel and validation
 
@@ -20,6 +20,10 @@ The ranking averages minute-level ELC multiplied by the unaffected fraction of e
 | expanding | quality | gmm_k10_diag | filter | 10 | 24.109 |
 | rolling | eval_cluster | gmm_k10_diag | guarded | 10 | 24.309 |
 | rolling | quality | gmm_k10_diag | filter | 10 | 24.109 |
+
+**Why the overlap adjustment matters.** Selecting on ELC alone favored Filter. Its mean ELC was 24.538 points versus 24.466 for Guarded. After multiplying each minute by the unaffected share of eligible groups, the ordering reversed. Guarded led by 0.200 points. The 2.413% incidence below measures minutes containing any eligible overlap. It is a different denominator from the fraction of groups affected within each minute.
+
+**Comparison across families.** The highest Guarded Eval in each family was 24.309 for diagonal GMM (10 components), 22.825 for K-means (10 groups), 22.743 for OPTICS (3 samples, xi 0.05), 22.484 for HDBSCAN (size 3, 2 samples) and 19.144 for DBSCAN (radius 1.1, 2 samples). The second-ranked individual setting was diagonal GMM with eight components at 22.866 points. These are fixed-setting test summaries. The walk-forward choices above used only earlier sessions.
 
 ## Table 2 | Zone characterization
 

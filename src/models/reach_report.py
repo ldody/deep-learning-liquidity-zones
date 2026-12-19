@@ -1,4 +1,4 @@
-﻿"""Summarize paired zone contacts and corrected structural results."""
+"""Summarize paired zone contacts and corrected structural results."""
 import sys
 from pathlib import Path
 import numpy as np
@@ -13,6 +13,8 @@ import matplotlib.pyplot as plt
 root=Path(sys.argv[1])
 out=root/'reach'
 p=pd.read_parquet(out/'pairs.parquet')
+from reach_interaction import analyze
+analyze(p,out)
 m=pd.read_parquet(out/'minutes.parquet')
 s=pd.read_csv(out/'sides.csv').groupby('side').sum(numeric_only=True)
 assert len(m)==s.minutes.iloc[0] and m.zones.sum()==s.n.sum()
@@ -38,7 +40,7 @@ for k,n in [(1,'Bid'),(-1,'Ask')]:
 fold=j[j.strategy=='rolling']
 assert np.allclose(fold.test_eval,j[j.strategy=='expanding'].test_eval)
 h1=['# H1 | Liquidity-zone identification, corrected October panel',
-'**Decision.** Retain the ten-component diagonal Gaussian mixture with guarded merging as the clustering target. It won every rolling and expanding fold among the 32 settings under two rules. The ten test dates are shared. These results support stable identification, while statistical significance against a randomized order book remains untested.',
+'**H1 receives partial support.** The ten-component diagonal Gaussian mixture (GMM) with guarded merging was selected in all ten rolling windows and all ten expanding windows under adjusted Eval. Both designs tested the same dates. The unrestricted single-price benchmark achieved higher concentration with about three times as many intervals. We retain guarded GMM as a compact target for reconstruction. The evidence establishes consistency within October but leaves significance against a randomized book untested.',
 '## Panel and validation',
 f'Export 120875 contains all 39 securities on all 22 dates. Every asset-day reproduced the exported count, ELC and adjusted Eval from the corrected report. The test period covers 18-31 October 2023, {len(m):,} retained minutes, {int((~m.valid).sum())} invalid fits and {int(m.zones.sum()):,} retained intervals. Invalid fits contribute zero detections to the structural summaries and are excluded from contact matching. The correction restored 16 missing asset-days and {len(m)-176502:,} test minutes. Relative to run 120730 the winner stayed the same and its mean adjusted Eval moved from 24.098 to {100*j.test_eval.mean():.3f} points.',
 '## Figure 2 | All configurations ordered by Guarded Eval',
@@ -46,6 +48,7 @@ f'Export 120875 contains all 39 securities on all 22 dates. Every asset-day repr
 '[Vector figure](report/ranking_comparison.pdf) | [Complete ranking](report/ranking_comparison.csv) | [Fold selections](adjusted_wf/folds.csv)',
 'The ranking averages minute-level ELC multiplied by the unaffected fraction of eligible clusters, with equal weights across available assets within day and across days. The single-price reference is evaluated separately. Full merging was excluded from the comparison.',
 table('Window|Selection objective|Setting|Rule|Folds|Test Eval',[[a,b,c,e,len(g),g.test_eval.mean()*100] for (a,b,c,e),g in w[(w.rule=='joint')&w.objective.isin(['quality','eval_cluster'])].groupby(['strategy','objective','setting','mode'])]),
+'**Why the overlap adjustment matters.** Selecting on ELC alone favored Filter. Its mean ELC was 24.538 points versus 24.466 for Guarded. After multiplying each minute by the unaffected share of eligible groups, the ordering reversed. Guarded led by 0.200 points. The 2.413% incidence below measures minutes containing any eligible overlap. It is a different denominator from the fraction of groups affected within each minute.\n\n**Comparison across families.** The highest Guarded Eval in each family was 24.309 for diagonal GMM (10 components), 22.825 for K-means (10 groups), 22.743 for OPTICS (3 samples, xi 0.05), 22.484 for HDBSCAN (size 3, 2 samples) and 19.144 for DBSCAN (radius 1.1, 2 samples). The second-ranked individual setting was diagonal GMM with eight components at 22.866 points. These are fixed-setting test summaries. The walk-forward choices above used only earlier sessions.',
 '## Table 2 | Zone characterization',
 table('Side|Intervals|Per minute|Width ticks|Midpoint to nearest edge, ticks|Relative density|Side volume covered %',side_rows),
 'Width, distance and density are interval-weighted. Counts and enclosed side volume average over all retained minutes. The two sides use distinct volume denominators.',
@@ -88,8 +91,8 @@ def logit(g):
 rows=[]
 extra=[]
 reg=[]
-fig,axes=plt.subplots(1,2,figsize=(10,4),layout='constrained',sharey=True)
-for ax,lag in zip(axes,[1,0]):
+fig,axes=plt.subplots(1,1,figsize=(7,3.5),layout='constrained',sharey=True)
+for ax,lag in zip([axes,None],[1,0]):
     tag='End' if lag else 'Start'
     g=p[p.lag==lag]
     for h in [1,5,15,30,60]:
@@ -97,7 +100,8 @@ for ax,lag in zip(axes,[1,0]):
     dt=(g.minute-g.control).dt.total_seconds()/60
     for label,mask in [('Bid',g.side==1),('Ask',g.side==-1),('Earlier controls',dt>0),('Earlier by 16+ min',dt>15),('Close distance within 1 tick',g.close_gap.abs()<=1),('Every 5 min',g.minute.dt.minute%5==0),('Every 15 min',g.minute.dt.minute%15==0)]:
         extra.append(dict(clock=tag,subset=label,**stats(g[mask],15)))
-    reg.append([tag,*logit(g)])
+    if not lag: continue
+    reg.append(logit(g))
     for col,color,style in [('real','#006b67','-'),('ctrl','#b65025','--')]:
         k=km(g,col)
         curves=np.array([km(q,col) for _,q in g.groupby(g.minute.dt.date)])
@@ -106,11 +110,11 @@ for ax,lag in zip(axes,[1,0]):
         low,high=np.percentile(blocks[ix].mean(1),[2.5,97.5],axis=0)
         ax.plot(range(1,61),curves.mean(0),style,color=color,label='Zones' if col=='real' else 'Controls')
         ax.fill_between(range(1,61),low,high,color=color,alpha=.12)
-    ax.set_title(tag+'-labelled bars')
+    ax.set_title('Price contact after detection')
     ax.set_xlabel('Subsequent one-minute bars')
     ax.legend(frameon=False)
     ax.spines[['top','right']].set_visible(False)
-axes[0].set_ylabel('Cumulative intersection probability (%)')
+axes.set_ylabel('Cumulative intersection probability (%)')
 for ext in ['png','pdf']:fig.savefig(out/f'reach.{ext}',dpi=180)
 df=adjust(rows)
 df.to_csv(out/'horizons.csv',index=False)
@@ -122,12 +126,12 @@ print(reg,v)
 
 
 def show(f,fields):
-    return table(fields, f.values)
+    return table(fields, f.itertuples(index=False, name=None))
 quintiles=[]
-for lag,tag in [(1,'End'),(0,'Start')]:
+for lag,tag in [(1,'End')]:
     sub=p[(p.lag==lag)&(p.follow>=15)]
     for k,g in sub.groupby(pd.qcut(sub.density,5,labels=False)):
-        quintiles.append([tag,k+1,len(g),g.density.median(),g.distance.median(),
+        quintiles.append([k+1,len(g),g.density.median(),g.distance.median(),
                           g.real.between(1,15).mean()*100,g.ctrl.between(1,15).mean()*100])
 methods="""# H2 | Price convergence methodology
 
@@ -135,37 +139,41 @@ methods="""# H2 | Price convergence methodology
 
 We test whether a future one-minute price range reaches a zone more often than a matched interval. The unit is a detected interval at a given minute. Repeat appearances count separately. The analysis describes association. A range intersection establishes neither a transaction at that price nor a causal attraction effect.
 
-Use the ten October test dates, one-minute local OHLCV and the fixed guarded diagonal GMM with ten components per side. The book minute is rounded down. For end labels, the candle stamped t+1 describes minute t. For start labels use the stamp t. Begin follow-up with the next candle in each case. Confirm the vendor convention before selecting a primary clock.
+Use the ten October test dates, one-minute local OHLCV and the fixed guarded diagonal GMM with ten components per side. The book minute is rounded down. The end-stamped candle at t+1 covers book minute t. Follow-up begins with the next candle. The local trade audit matched both high and low in 32,190 of 32,216 common minutes across four securities.
 
 For each valid positive-spread minute from 09:15 onward, reconstruct the midquote in tick coordinates from the nearest zone boundary, side and exported distance. All zones in a minute must imply the same coordinate. Require a positive 15-return rolling standard deviation of log closes. Bid zones must lie strictly below the closing price and ask zones strictly above it.
 
 Translate the interval to a different minute on the same asset and date in the same half-hour clock bin. Preserve side, spread in ticks, tick width and exact midquote-to-boundary distance. Require at least five minutes of separation and a ratio of trailing volatilities between 0.8 and 1.25. The translated interval must lie beyond that close and avoid all retained zones on that side. Select the smallest absolute log volatility difference, breaking ties by earlier time. Require a recoverable midpoint at both times. Controls can repeat and can occur later than the focal minute. This is a retrospective comparison. Earlier-only sensitivities restrict the matched sample after selection. Controls lack an identified overlapping interval but may still have displayed liquidity.
 
-Freeze both price intervals. A hit occurs if a future bar's high reaches the lower boundary and its low reaches the upper boundary from above or below, i.e. high >= lower and low <= upper. Stop paired follow-up at the first missing or nonfinite high or low, before 17:00, or after 60 bars, whichever comes first for either member. Complete-window rates require both full windows even for early hits. This limits the sample and may select more actively traded periods. The Kaplan-Meier curves use all observable time until hit or censoring and assume noninformative censoring conditional on the design.
+Freeze both price intervals. A hit requires a future high at or above the lower edge and a low at or below the upper edge. A jump entirely across the interval without intersection does not count. Stop paired follow-up at the first missing or nonfinite high or low, before 17:00, or after 60 bars, whichever comes first for either member. Complete-window rates require both full windows even for early hits. This limits the sample and may select more actively traded periods. The Kaplan-Meier curves use all observable time until hit or censoring and assume noninformative censoring conditional on the design.
 
-The proposed primary horizon is 15 minutes. Report the other four horizons and both clocks for sensitivity. Aggregate paired differences within date, weighting each date equally. Flip signs on ten daily differences and on five successive two-day means for two-sided exploratory tests. Apply Holm correction across ten clock-horizon tests separately for each inference method. Descriptive percentile intervals resample five two-day blocks 20,000 times with seed 42. Bands on the curves use 2,000 draws of date-block means. Five blocks give coarse inference. Overlapping windows, repeated controls and selection of the model on the same month limit generalization.
+The focal horizon is 15 minutes. Average contact differences within each date and then weight dates equally. A positive difference means more contacts for detected zones.
 
-For a complementary paired conditional logistic model at 15 minutes, retain discordant pairs. Regress the indicator that only the real zone was reached on an intercept and within-pair differences in close-to-edge distance (local ticks), log volatility and side-signed book imbalance. The exponentiated intercept estimates the zone odds ratio at equal covariates. Asset, date, half-hour, width, side, spread and midquote distance are matched by construction. Coefficients are descriptive. No independent-pair standard errors are assumed.
+For directional attraction, divide each zone’s assigned volume by one plus its midpoint distance in ticks and sum by side. Follow price changes toward the side with the larger sum. See [manuscript methods](../CLUSTERING_METHODS_PAPER.md#liquidity-attraction).
 """
 (root/'PRICE_CONVERGENCE.md').write_text(methods,encoding='utf8')
 doc=['# H2 | Subsequent price convergence',
-'**The 15-minute results do not support a general price-attraction effect.** Zones were reached slightly less frequently than matched intervals under both candle conventions. The sign changes in some timing sensitivities. This evidence does not establish repulsion. The timestamp convention remains unresolved.',
+'**The 15-minute results do not support a general price-attraction effect.** Zones were reached slightly less frequently than matched intervals. The sign changes in some timing sensitivities. This evidence does not establish repulsion. The local trade audit supports end-labelled candles.',
 '[Methods and matching assumptions](PRICE_CONVERGENCE.md) | [H1](CLUSTERING_RESULTS.md)',
 '## Table 3 | Matched reach rates',
 'Zone and control percentages pool all complete pairs at each horizon. The primary difference gives equal weight to each test date, so it can differ slightly from the subtraction of pooled rates. Bounds are exploratory 95% block-bootstrap limits in percentage points.',
-show(df[['clock','h','n','zone','control','mean_pp','lo','hi','p_holm','block_p_holm']],'Bar label|Minutes|Pairs|Zone %|Control %|Daily gap pp|Low|High|Holm p|Block Holm p'),
-'The 15-minute complete pairs account for roughly one quarter of all detected intervals. Results apply to that matched subset. No comparison passes the block-adjusted 5% threshold. The short-horizon sign depends on the candle clock. Do not choose the clock by its favorable result.',
+show(df.loc[df.clock=='End',['h','n','zone','control','mean_pp','lo','hi','p_holm','block_p_holm']],'Minutes|Pairs|Zone %|Control %|Daily gap pp|Low|High|Holm p|Block Holm p'),
+'The 15-minute complete pairs account for roughly one quarter of all detected intervals. Results apply to that matched subset. No comparison passes the block-adjusted 5% threshold.',
 '## Figure 3 | Cumulative intersections with censoring',
 '![Date-averaged Kaplan-Meier contact estimates](reach/reach.png)',
 '[Vector figure](reach/reach.pdf). Shading shows pointwise descriptive 95% bands. Curves use the available risk sets and thus differ from complete-window percentages.',
 '## Conditional logistic analysis at 15 minutes',
-table('Bar label|Discordant pairs|Zone odds ratio|Close gap OR|Log volatility OR|Signed imbalance OR',reg),
-'Both adjusted zone odds ratios are below one. Treat these as descriptive sensitivity estimates. The paired date tests above address the unadjusted rate differences.',
+table('Discordant pairs|Zone odds ratio|Close gap OR|Log volatility OR|Signed imbalance OR',reg),
+'At equal covariate values the estimated contact odds were 4.0% lower for zones. These are descriptive odds differences, distinct from percentage-point differences in contact rates. The paired date tests above address the unadjusted rate differences.',
 '## Sensitivity to direction and repeated observations',
-show(sens[['clock','subset','n','mean_pp','wins']],'Bar label|Subset|Pairs|Daily gap pp|Positive dates'),
-'The 15-minute clock subsample changes the sign under both conventions. This subsample uses only minute marks 00, 15, 30 and 45. It changes time composition as well as spacing. The earlier-by-16 subset avoids overlap between paired 15-minute outcome windows.',
+show(sens.loc[sens.clock=='End',['subset','n','mean_pp','wins']],'Subset|Pairs|Daily gap pp|Positive dates'),
+'The 15-minute clock subsample changes the sign. This subsample uses only minute marks 00, 15, 30 and 45. It changes time composition as well as spacing. The earlier-by-16 subset avoids overlap between paired 15-minute outcome windows.',
 '## Density quintiles at 15 minutes',
-table('Bar label|Quintile|Pairs|Median relative density|Median distance ticks|Zone %|Control %',quintiles),
+table('Quintile|Pairs|Median relative density|Median distance ticks|Zone %|Control %',quintiles),
 'Quintiles are descriptive within each matched sample. Density and distance can co-vary. These rows do not identify a causal density effect.',
 '[Full horizon tests](reach/horizons.csv) | [Subset checks](reach/sensitivity.csv)']
+doc.append('[Supplementary distance, arrival and movement tests](reach/paths.csv) use complete 15-minute windows. See the [path methodology](../CLUSTERING_METHODS_PAPER.md#subsequent-price-convergence) and [Table S1](CLUSTERING_PAPER_APPENDIX.md#supplementary-analyses-of-contact-timing).')
+doc.append('[Five-minute size and distance analysis](CLUSTERING_PAPER_APPENDIX.md#does-size-matter-more-near-the-market) · [Daily observations](reach/size_distance_days.csv) · [Interaction tests](reach/size_distance_tests.csv).')
+doc.append('[Discrete-time hazard model](CLUSTERING_PAPER_APPENDIX.md#does-current-zone-visibility-predict-first-contact) · [Specification](CLUSTERING_PAPER_APPENDIX.md#a6-discrete-time-first-contact) · [Daily coefficients](reach/hazard_days.csv)')
+doc.append('[Directional attraction](../CLUSTERING_RESULTS_PAPER.md#directional-attraction) compares closing trades with quote midpoints. [Numerical results](reach/attraction.csv).')
 (root/'PRICE_CONVERGENCE_RESULTS.md').write_text('\n\n'.join(doc),encoding='utf8')
