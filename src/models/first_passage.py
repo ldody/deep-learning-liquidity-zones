@@ -5,7 +5,7 @@ import pandas as pd
 H=(1,5,15,30,60)
 
 
-def trace(bars,stamp,idx,side,lo,hi,label):
+def trace(bars,stamp,idx,side,lo,hi,label,isin,tick):
     origin=bars.Close.reindex(stamp).to_numpy()[idx]
     edge=np.where(side==1,hi,lo)
     d=side*(origin-edge)
@@ -36,6 +36,20 @@ def trace(bars,stamp,idx,side,lo,hi,label):
     out[label+'_bps']=10000*speed/origin
     out[label+'_eff']=100*d/np.where(hit>0,total,np.nan)
     out[label+'_sd']=10000*np.sqrt(np.maximum(0,squares/elapsed-speed**2))/origin
+    from tick_recovery import GRIDS
+    def coords(price):
+        if isin not in GRIDS:
+            return price/tick
+        bounds,steps,origins=GRIDS[isin]
+        j=np.searchsorted(bounds,price,side='right')-1
+        return origins[j]+(price-bounds[j])/steps[j]
+    out[label+'_ticks']=abs(coords(origin)-coords(edge))/elapsed
+    # Three complete close returns on either side, omitting the contact bar.
+    t=stamp[idx]+pd.to_timedelta(hit,unit='min')
+    for name,offset in [('pre',-4),('post',0)]:
+        prices=np.column_stack([bars.Close.reindex(t+pd.Timedelta(minutes=offset+k)).to_numpy()
+                                for k in range(4)])
+        out[label+'_'+name]=np.std(np.diff(np.log(prices),axis=1),axis=1)*10000
     return out
 
 

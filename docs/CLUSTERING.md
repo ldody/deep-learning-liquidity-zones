@@ -1,19 +1,19 @@
 # Identification and evaluation of displayed liquidity zones
 
-[Manuscript methods](CLUSTERING_METHODS_PAPER.md) | [Manuscript results](CLUSTERING_RESULTS_PAPER.md) | [Detailed H1 results](results/CLUSTERING_RESULTS.md) | [Matched price analysis](results/PRICE_CONVERGENCE.md)
+[Manuscript methods](CLUSTERING_METHODS_PAPER.md) | [Manuscript results](CLUSTERING_RESULTS_PAPER.md) | [Detailed H1 results](../results/CLUSTERING_RESULTS.md) | [Matched price analysis](../results/PRICE_CONVERGENCE.md)
 
 ## Scope and replication
 
 The analysis uses export 120875, covering 39 securities and 22 trading sessions from 2 to 31 October 2023. The primary comparison crosses 32 configurations with two rules for handling nested groups. A single-price benchmark is evaluated separately. The same ten dates support both walk-forward designs.
 
-Follow the [replication instructions](README.md) and verify the input hashes before running `python reproduce.py`. This rebuilds tables and figures from saved diagnostics, guarded intervals and OHLCV. Re-estimating the order-book partitions requires the underlying book files. The manuscript drafts are separate from the generated reports.
+Follow the [replication instructions](../README.md) and verify the input hashes before running `python reproduce.py`. This rebuilds tables and figures from saved diagnostics, guarded intervals and OHLCV. Re-estimating the order-book partitions requires the underlying book files. The manuscript drafts are separate from the generated reports.
 
 ## 1. What happens during one minute
 
-1. Read a final LOB file from `data/processed/FOB/LOB/`. Match its ISIN to `Tick_step` and `1min` in [assets.csv](data/assets.csv). These give the minimum price increment and the asset-specific price radius.
+1. Read a final LOB file from `data/processed/FOB/LOB/`. Match its ISIN to `Tick_step` and `1min` in [assets.csv](../data/assets.csv). These give the minimum price increment and the asset-specific price radius.
 2. Restrict the book to the requested dates, inclusive, and timestamps from 09:00 through 17:00. Group timestamps by minute and keep the last observed snapshot in each group. Remove exact duplicate rows. A minute without observations contributes no row.
 3. Keep prices between the best bid minus the radius and the best ask plus the radius. This defines the book used to calculate coverage.
-4. Apply the existing [LOB preprocessing](src/models/clustering_preprocessing.py). On each side, estimate a Gaussian kernel density over prices weighted by displayed size. The bandwidth is **1.5 ticks**. Multiply the estimated density at each price by its size, then scale the result to the interval [0, 1] within the snapshot.
+4. Apply the existing [LOB preprocessing](../src/models/clustering_preprocessing.py). On each side, estimate a Gaussian kernel density over prices weighted by displayed size. The bandwidth is **1.5 ticks**. Multiply the estimated density at each price by its size, then scale the result to the interval [0, 1] within the snapshot.
 5. Flag local peaks using a centered five-row maximum. Add two copies of each flagged row, giving it three appearances during fitting. This makes dense peaks more influential. Scoring counts each price and side pair once. The rolling maximum follows the input row order, so check price ordering and side boundaries before interpreting peaks.
 6. Fit all 32 configurations on this snapshot. An assigned group is a candidate zone. A label of `-1` means noise. The next minute starts a fresh fit. Cluster identifiers have no persistent meaning across minutes.
 7. Record diagnostics. The worker skips snapshots with a missing side or fewer than nine distinct retained price and side pairs. It fails if no usable snapshots remain.
@@ -52,7 +52,7 @@ The large side separation discourages mixed zones. Compare the twelve density-gr
 
 The price radius, smoothing bandwidth, peak replication, feature weights and one-minute sampling interval are fixed throughout this grid. The script exhaustively evaluates the combinations. It does not use Optuna.
 
-Seven securities use the [empirical October grids](src/models/tick_recovery.py). For these books, apply the euro radius before converting to cumulative tick indices across price bands. The other 32 use fixed increments. A later off-grid observation can invalidate a persistence horizon independently of the current detection. The radii and grids should be frozen on prior data before prospective use.
+Seven securities use the [empirical October grids](../src/models/tick_recovery.py). For these books, apply the euro radius before converting to cumulative tick indices across price bands. The other 32 use fixed increments. A later off-grid observation can invalidate a persistence horizon independently of the current detection. The radii and grids should be frozen on prior data before prospective use.
 
 ## 3. Defining and separating zones
 
@@ -64,7 +64,7 @@ The KDE smooths size in price space before clustering. It does not impose contig
 
 We compare every unordered pair on the same book side using inclusive tick endpoints. A nested pair has one interval entirely inside another. Partial overlap is intersection without containment. Adjacent intervals have consecutive endpoints with no common tick. Distinct zones must leave at least one intervening tick. For a three-level chain there are three nested pairs and two distinct children. We distinguish the fraction of valid snapshots containing any nesting, the number of distinct children divided by the number of clusters, and nested pairs divided by all same-side pairs. Pooled ratios use summed counts. Mean incidence weights dates equally after averaging available asset-day means. Undefined ratios are omitted. A child with more than one container is assigned to the narrowest container, breaking ties by lower endpoint.
 
-The [interval implementation](src/models/zone_structure.py) uses inclusive width $w=1+i_{max}-i_{min}$ in tick coordinates. Assigned volume $v$ sums each member level once. The reference side contains $N_s$ ticks from its lowest through highest observed price, including gaps, and total displayed volume $V_s$. Require
+The [interval implementation](../src/models/zone_structure.py) uses inclusive width $w=1+i_{max}-i_{min}$ in tick coordinates. Assigned volume $v$ sums each member level once. The reference side contains $N_s$ ticks from its lowest through highest observed price, including gaps, and total displayed volume $V_s$. Require
 
 $$
 w\le 10,\qquad v/V_s\ge 0.01,\qquad (v/w)/(V_s/N_s)>1.5.
@@ -124,9 +124,9 @@ All strategies first test on session 13. For the last daily fold, expanding uses
 
 ### Parameter selection
 
-The [selection script](src/models/adjusted_walk_forward.py) uses `eval_cluster` (Eval) for the main comparison. In each window, average minute scores within security-days, days within securities and securities equally. Exclude candidates with mixed-side groups or nonpositive window means in either block. Maximize the average of the history and validation scores, each weighted 50%. Break ties by higher validation score, then ascending configuration and rule names. Freeze the choice for the next test day. Average securities equally within each test date, then average dates equally.
+The [selection script](../src/models/adjusted_walk_forward.py) uses `eval_cluster` (Eval) for the main comparison. In each window, average minute scores within security-days, days within securities and securities equally. Exclude candidates with mixed-side groups or nonpositive window means in either block. Maximize the average of the history and validation scores, each weighted 50%. Break ties by higher validation score, then ascending configuration and rule names. Freeze the choice for the next test day. Average securities equally within each test date, then average dates equally.
 
-The [fold table](results/adjusted_wf/folds.csv) records both joint selection and selection restricted to each rule. The `quality` sensitivity selects on unadjusted ELC. The `strict_elc` sensitivity gives zero to a minute with any eligible intersection or adjacency. The columns `test_eval` and `test_elc` always report the two respective outcomes regardless of selection objective. Multiply stored fractions by 100 for points. The [full ranking](results/report/ranking_comparison.csv) describes fixed configurations over test days and orders them by Guarded Eval.
+The [fold table](../results/adjusted_wf/folds.csv) records both joint selection and selection restricted to each rule. The `quality` sensitivity selects on unadjusted ELC. The `strict_elc` sensitivity gives zero to a minute with any eligible intersection or adjacency. The columns `test_eval` and `test_elc` always report the two respective outcomes regardless of selection objective. Multiply stored fractions by 100 for points. The [full ranking](../results/report/ranking_comparison.csv) describes fixed configurations over test days and orders them by Guarded Eval.
 
 ## 6. Benchmarks and persistence
 
@@ -136,4 +136,4 @@ For persistence, freeze the original intervals, reference bands and unaffected f
 
 Check fixed rankings on complete 481-minute days and by removing one security or date at a time.
 
-For H2, follow the [matched-control protocol](results/PRICE_CONVERGENCE.md) and [contact results](results/PRICE_CONVERGENCE_RESULTS.md). The 15-minute comparison uses subsequent high-low intersections using end-labelled candles. Its sample and denominator differ from the fixed-band persistence experiment.
+For H2, follow the [matched-control protocol](../results/PRICE_CONVERGENCE.md) and [contact results](../results/PRICE_CONVERGENCE_RESULTS.md). The 15-minute comparison uses subsequent high-low intersections using end-labelled candles. Its sample and denominator differ from the fixed-band persistence experiment.

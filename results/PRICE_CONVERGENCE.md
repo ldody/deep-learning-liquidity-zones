@@ -14,4 +14,4 @@ Freeze both price intervals. A hit requires a future high at or above the lower 
 
 The focal horizon is 15 minutes. Average contact differences within each date and then weight dates equally. A positive difference means more contacts for detected zones.
 
-For directional attraction, divide each zone’s assigned volume by one plus its midpoint distance in ticks and sum by side. Follow price changes toward the side with the larger sum. See [manuscript methods](../CLUSTERING_METHODS_PAPER.md#liquidity-attraction).
+For directional attraction, divide each zone’s assigned volume by one plus its midpoint distance in ticks and sum by side. Follow price changes toward the side with the larger sum. See [manuscript methods](../docs/CLUSTERING_METHODS_PAPER.md#liquidity-attraction).

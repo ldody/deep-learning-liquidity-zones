@@ -125,7 +125,7 @@ for isin,a in assets.iterrows():
             quotes=pd.Series(mid,index=ix)
             for label,idx,lo,hi in [('zone',ii,z.lower.to_numpy()[l],z.upper.to_numpy()[l]),
                                     ('ref',jj,low,high)]:
-                endpoints.update(trace(b,stamp,idx,side[l],lo,hi,label))
+                endpoints.update(trace(b,stamp,idx,side[l],lo,hi,label,isin,a.Tick_step))
                 def distance_to(target):
                     return np.maximum(0,np.maximum(lo-target,target-hi))
                 initial=distance_to(mid[idx])

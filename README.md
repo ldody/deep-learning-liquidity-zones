@@ -4,10 +4,12 @@ The completed analysis covers 39 securities and 22 trading sessions. It compares
 
 | Question | Methods | Results |
 |---|---|---|
-| H1 - Liquidity concentration | [Clustering and validation](CLUSTERING.md) | [Selection, characterization and persistence](results/CLUSTERING_RESULTS.md) |
+| H1 - Liquidity concentration | [Clustering and validation](docs/CLUSTERING.md) | [Selection, characterization and persistence](results/CLUSTERING_RESULTS.md) |
 | H2 - Price convergence | [Matched intervals](results/PRICE_CONVERGENCE.md) | [Reach rates and conditional logistic estimates](results/PRICE_CONVERGENCE_RESULTS.md) |
 
 [Conditional attraction](results/CLUSTERING_PAPER_APPENDIX.md#a12-conditional-attraction) compares matched contact across sizes, distances, densities, market conditions and persistence windows. [Figure 4](results/reach/conditional.pdf) shows the 15-minute results.
+
+[Manuscript methods](docs/CLUSTERING_METHODS_PAPER.md) | [Manuscript results](docs/CLUSTERING_RESULTS_PAPER.md) | [First passage](results/reach/FIRST_PASSAGE.md) | [ANN design](docs/ANN_PREDICTION.md) | [ANN results and learning curves](docs/ANN_RESULTS.md)
 
 ## Reproduce the tables and figures
 

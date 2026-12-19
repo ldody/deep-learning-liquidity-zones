@@ -14,7 +14,7 @@ The intended panel covers 39 assets and 22 trading sessions from 2 to 31 October
 
 1. Choose a single exact clustering setting for all architectures. Archive the setting name, preprocessing and filtering rules, tick convention, selection criterion and selection dates with the run. See [clustering methodology](CLUSTERING.md). The upstream ECL and overlap measures evaluate label construction. ANN scores measure agreement with those labels.
 2. Export 120875 contains guarded GMM K10 diagonal zones for all 39 assets on all 22 dates. Seven assets use empirical price-dependent grids. Validate these conventions before prospective claims.
-3. [zone_dataset.py](src/models/zone_dataset.py) reads minutes.parquet and zones.parquet for each security. It verifies per-minute counts and unique timestamps. Exclude invalid fits and unmatched windows. Keep valid minutes with no detections as background examples. Report matched windows and clipped intervals from the current cache. The four-security trade audit supports end-labelled bars. See results/reach/alignment.csv.
+3. [zone_dataset.py](../src/models/zone_dataset.py) reads minutes.parquet and zones.parquet for each security. It verifies per-minute counts and unique timestamps. Exclude invalid fits and unmatched windows. Keep valid minutes with no detections as background examples. Report matched windows and clipped intervals from the current cache. The four-security trade audit supports end-labelled bars. See results/reach/alignment.csv.
 4. For book minute $t$ rounded down, match the OHLCV timestamp $t$ for `start` or $t+1$ minute for `end`. Confirm the vendor convention, local clock and session boundaries before analysis. The runner takes exact matches and uses the available OHLCV rows without an additional intraday filter.
 
 **Selection risk.** If the clustering setting or asset radii were chosen using all October data, describe the results as conditional on that definition. For a prospective claim, freeze both using earlier data and evaluate on untouched later sessions. Choosing the winning architecture from the ten test days also calls for independent confirmation of its performance.
@@ -23,7 +23,7 @@ The intended panel covers 39 assets and 22 trading sessions from 2 to 31 October
 
 For each eligible asset $a$ and minute $t$, require 150 observed bars ending at the matched candle for every method. Each candidate receives the last 30, 60, 100 or 150 bars. Histories may cross sessions or gaps. This keeps the evaluation minutes identical across lookbacks. Forward-fill close within the asset, fill missing open, high and low from that row's close, and replace missing volume with zero. Nonfinite retained windows stop cache creation.
 
-Let $C_{a,t}$ denote the closing price of the matched bar and $r_a$ the asset's configured `1min` radius in [assets.csv](data/assets.csv). For each OHLC component $P$ and each row $j$ in the window, use
+Let $C_{a,t}$ denote the closing price of the matched bar and $r_a$ the asset's configured `1min` radius in [assets.csv](../data/assets.csv). For each OHLC component $P$ and each row $j$ in the window, use
 
 $$
 x^P_{a,j}=\frac{P_{a,j}-C_{a,t}}{r_a},
@@ -78,7 +78,7 @@ T denotes estimation, V validation, E evaluation and dots unused sessions. The f
 
 ## 5. Nine comparison methods
 
-The [study runner](src/models/ann_study.py) uses one shared guarded GMM K10 diagonal target. Each method selects its own settings within each fold. Comparable lookback choices do not imply identical selected lengths.
+The [study runner](../src/models/ann_study.py) uses one shared guarded GMM K10 diagonal target. Each method selects its own settings within each fold. Comparable lookback choices do not imply identical selected lengths.
 
 | Method | Estimator |
 |---|---|
@@ -203,3 +203,30 @@ done
 ~~~
 
 The display numbers folds 1–10, corresponding to folders 0–9. Only tasks with an error log appear. Progress counts completed and pruned trials in this array's logs, so a resumed array excludes trials from earlier submissions. An active first trial can show 0%. Frequency and pivot points have no Optuna trials. Check final job states with `sacct -X -j "$JOB" --format=JobID,State,Elapsed,ExitCode` because log messages alone cannot confirm success.
+
+[Run 120931 results and learning curves](ANN_RESULTS.md)
+
+## Price-only experiment
+
+[Training diagnosis](ANN_RESULTS.md) motivates a separate rolling study. The target remains same-minute reconstruction of the guarded zones from completed OHLC candles. The experiment excludes volume inputs. The earlier OHLCV run used different checkpoint selection, so comparisons with that run cannot isolate the effect of volume.
+
+| Worker | Training input and output |
+|---|---|
+| asset_frequency | Empirical side-by-tick frequency estimated separately for each security using training examples only. Select one pooled validation threshold. |
+| price_cnn | Four OHLC channels with the cached security-specific price scaling and a dense output layer. |
+| tick_cnn | Replace the input scaling with signed price offsets in local tick coordinates divided by 128. Use the empirical grid for banded securities. |
+| tick_decoder | Project to four features at each of 257 prices. Apply shared convolutions of width five and three along price to produce two side logits. |
+| tick_focal | Retain the decoder and weight the cross-entropy term by squared probability error. Retain the Dice term. |
+
+Use the same rolling splits and 30 Optuna trials per CNN per fold. At every epoch select the pooled validation tick F1 maximum over the existing 15 thresholds. Save the first checkpoint attaining the highest score. Patience is ten epochs with minimum improvement 0.0001. Pruning uses validation F1. Learning-rate reduction still monitors validation loss. Trial CSVs include loss, val_loss, val_f1 and val_cut. Threshold search and checkpoint selection use validation data only. Compare exact tick F1 first. Secondary interval precision, recall and F1 match overlapping predicted and observed runs one to one within each minute and side in increasing price order. Even one overlapping tick counts, so broad intervals can look better on this metric.
+
+Run from the repository root on the cluster with the original cache in place. Use the pilot first to verify resources and data. Wait for all pilot tasks and its report to finish before submitting full. Full skips completed workers. Resubmit the same command after a time limit once the prior array has stopped.
+
+```bash
+bash slurm/ANN_price.bash pilot 120930
+# After the pilot report
+column -s, -t results/ann_study/120930/price_v1/ranking.csv
+bash slurm/ANN_price.bash full 120930
+```
+
+The full study has 50 tasks with five concurrent by default. The per-job limit is 24 hours. Results stay under price_v1. The pilot and full report use the same ranking and fold filenames. The full report supersedes the pilot. Inspect individual trial files with, for example, `tail results/ann_study/120930/price_v1/tick_cnn/0/0.csv`. This is a proposed run and has no measured improvement yet.

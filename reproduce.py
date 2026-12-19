@@ -64,11 +64,13 @@ def main():
         run(work, "convergence.py", work/"reach")
         run(work, "combinations.py", work/"reach")
         run(work, "first_passage.py", work/"reach")
+        run(work, "passage_grid.py", work/"reach")
+        run(work, "path_ranks.py", work/"reach")
         scores = pd.read_csv(work/"report/ranking_comparison.csv")
         if len(scores)!=32 or scores.setting.iloc[0]!="gmm_k10_diag":
             raise ValueError("Unexpected ranking. Review the manuscript before publishing.")
         for pattern in ("*.md", "report/ranking_comparison.*", "review/*", "adjusted_wf/*.csv",
-                        "reach/COMBINATIONS.html", "reach/combinations.csv.gz", "reach/*.md", "reach/*.csv", "reach/reach.png", "reach/reach.pdf", "reach/conditional.png", "reach/conditional.pdf"):
+                        "reach/passage_inputs.parquet", "reach/COMBINATIONS.html", "reach/combinations.csv.gz", "reach/passage_combinations.csv.gz", "reach/path_ranks.csv.gz", "reach/*.md", "reach/*.csv", "reach/reach.png", "reach/reach.pdf", "reach/conditional.png", "reach/conditional.pdf"):
             for src in work.glob(pattern):
                 dst = ROOT/"results"/src.relative_to(work)
                 dst.parent.mkdir(parents=True, exist_ok=True)

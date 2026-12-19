@@ -60,10 +60,10 @@ Quintiles are descriptive within each matched sample. Density and distance can c
 
 [Full horizon tests](reach/horizons.csv) | [Subset checks](reach/sensitivity.csv)
 
-[Supplementary distance, arrival and movement tests](reach/paths.csv) use complete 15-minute windows. See the [path methodology](../CLUSTERING_METHODS_PAPER.md#subsequent-price-convergence) and [Table S1](CLUSTERING_PAPER_APPENDIX.md#supplementary-analyses-of-contact-timing).
+[Supplementary distance, arrival and movement tests](reach/paths.csv) use complete 15-minute windows. See the [path methodology](../docs/CLUSTERING_METHODS_PAPER.md#subsequent-price-convergence) and [Table S1](CLUSTERING_PAPER_APPENDIX.md#supplementary-analyses-of-contact-timing).
 
 [Five-minute size and distance analysis](CLUSTERING_PAPER_APPENDIX.md#does-size-matter-more-near-the-market) · [Daily observations](reach/size_distance_days.csv) · [Interaction tests](reach/size_distance_tests.csv).
 
 [Discrete-time hazard model](CLUSTERING_PAPER_APPENDIX.md#does-current-zone-visibility-predict-first-contact) · [Specification](CLUSTERING_PAPER_APPENDIX.md#a6-discrete-time-first-contact) · [Daily coefficients](reach/hazard_days.csv)
 
-[Directional attraction](../CLUSTERING_RESULTS_PAPER.md#directional-attraction) compares closing trades with quote midpoints. [Numerical results](reach/attraction.csv).
+[Directional attraction](../docs/CLUSTERING_RESULTS_PAPER.md#directional-attraction) compares closing trades with quote midpoints. [Numerical results](reach/attraction.csv).

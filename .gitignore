@@ -39,3 +39,8 @@ results/depth_pilot/books/
 *.md
 *.md
 *.md
+
+!docs/*.md
+!results/ann/
+!results/reach/PATH_RANKINGS.md
+!results/reach/FIRST_PASSAGE.md

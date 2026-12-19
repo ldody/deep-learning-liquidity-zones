@@ -149,7 +149,7 @@ Freeze both price intervals. A hit requires a future high at or above the lower 
 
 The focal horizon is 15 minutes. Average contact differences within each date and then weight dates equally. A positive difference means more contacts for detected zones.
 
-For directional attraction, divide each zone’s assigned volume by one plus its midpoint distance in ticks and sum by side. Follow price changes toward the side with the larger sum. See [manuscript methods](../CLUSTERING_METHODS_PAPER.md#liquidity-attraction).
+For directional attraction, divide each zone’s assigned volume by one plus its midpoint distance in ticks and sum by side. Follow price changes toward the side with the larger sum. See [manuscript methods](../docs/CLUSTERING_METHODS_PAPER.md#liquidity-attraction).
 """
 (root/'PRICE_CONVERGENCE.md').write_text(methods,encoding='utf8')
 doc=['# H2 | Subsequent price convergence',
@@ -172,8 +172,8 @@ show(sens.loc[sens.clock=='End',['subset','n','mean_pp','wins']],'Subset|Pairs|D
 table('Quintile|Pairs|Median relative density|Median distance ticks|Zone %|Control %',quintiles),
 'Quintiles are descriptive within each matched sample. Density and distance can co-vary. These rows do not identify a causal density effect.',
 '[Full horizon tests](reach/horizons.csv) | [Subset checks](reach/sensitivity.csv)']
-doc.append('[Supplementary distance, arrival and movement tests](reach/paths.csv) use complete 15-minute windows. See the [path methodology](../CLUSTERING_METHODS_PAPER.md#subsequent-price-convergence) and [Table S1](CLUSTERING_PAPER_APPENDIX.md#supplementary-analyses-of-contact-timing).')
+doc.append('[Supplementary distance, arrival and movement tests](reach/paths.csv) use complete 15-minute windows. See the [path methodology](../docs/CLUSTERING_METHODS_PAPER.md#subsequent-price-convergence) and [Table S1](CLUSTERING_PAPER_APPENDIX.md#supplementary-analyses-of-contact-timing).')
 doc.append('[Five-minute size and distance analysis](CLUSTERING_PAPER_APPENDIX.md#does-size-matter-more-near-the-market) · [Daily observations](reach/size_distance_days.csv) · [Interaction tests](reach/size_distance_tests.csv).')
 doc.append('[Discrete-time hazard model](CLUSTERING_PAPER_APPENDIX.md#does-current-zone-visibility-predict-first-contact) · [Specification](CLUSTERING_PAPER_APPENDIX.md#a6-discrete-time-first-contact) · [Daily coefficients](reach/hazard_days.csv)')
-doc.append('[Directional attraction](../CLUSTERING_RESULTS_PAPER.md#directional-attraction) compares closing trades with quote midpoints. [Numerical results](reach/attraction.csv).')
+doc.append('[Directional attraction](../docs/CLUSTERING_RESULTS_PAPER.md#directional-attraction) compares closing trades with quote midpoints. [Numerical results](reach/attraction.csv).')
 (root/'PRICE_CONVERGENCE_RESULTS.md').write_text('\n\n'.join(doc),encoding='utf8')
