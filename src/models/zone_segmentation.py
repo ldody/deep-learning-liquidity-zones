@@ -47,7 +47,7 @@ def load(cache, fold, expected):
 
 def network(tf, name, lr, **cfg):
     L = tf.keras.layers
-    inputs = tf.keras.Input((cfg.get("lookback", LOOKBACK), 5))
+    inputs = tf.keras.Input((cfg.get("lookback", LOOKBACK), cfg.get("channels",5)))
     x = inputs
     if name == "mlp":
         x = L.Dense(cfg.get("dense", 64), activation="relu")(L.Flatten()(x))
@@ -69,13 +69,21 @@ def network(tf, name, lr, **cfg):
                 x = L.Flatten()(L.Dot(axes=1)([weights, x]))
     x = L.Dense(cfg.get("dense", 64), activation="relu")(x)
     x = L.Dropout(cfg.get("dropout",0.))(x)
-    logits = L.Reshape((2, WIDTH))(L.Dense(2 * WIDTH, bias_initializer=tf.keras.initializers.Constant(-3.))(x))
+    if cfg.get("decoder"):
+        x = L.Reshape((WIDTH,4))(L.Dense(WIDTH*4)(x))
+        x = L.Conv1D(8,5,padding="same",activation="relu")(x)
+        x = L.Conv1D(2,3,padding="same",bias_initializer=tf.keras.initializers.Constant(-3.))(x)
+        logits = L.Permute((2,1))(x)
+    else:
+        logits = L.Reshape((2, WIDTH))(L.Dense(2 * WIDTH, bias_initializer=tf.keras.initializers.Constant(-3.))(x))
     model = tf.keras.Model(inputs, logits)
 
     def loss(y, scores):
         y = tf.cast(y, scores.dtype)
         p = tf.sigmoid(scores)
         bce = tf.nn.sigmoid_cross_entropy_with_logits(labels=y, logits=scores)
+        if cfg.get("focal"):
+            bce *= tf.square(y-p)
         total = tf.reduce_sum(y + p, axis=(1, 2))
         hit = tf.reduce_sum(y * p, axis=(1, 2))
         return tf.reduce_mean(bce, axis=(1, 2)) + 1 - (2 * hit + 1) / (total + 1)

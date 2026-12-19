@@ -10,6 +10,7 @@ import optuna
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 
+from ann_price import EXPERIMENTS, tick_inputs, asset_profile, interval_scores, select_cut
 from zone_segmentation import load, network, metrics, intervals, HALF, WIDTH
 
 MODELS = ('frequency','pivot','logistic','linear_svm','mlp','cnn','gru','cnn_gru','attention')
@@ -72,6 +73,9 @@ def parameters(t,name):
 
 
 def build(tf,name,cfg):
+    if name in EXPERIMENTS:
+        return network(tf,'cnn',channels=4,decoder=name in ('tick_decoder','tick_focal'),
+                       focal=name=='tick_focal',**cfg)
     if name not in MODELS[2:4]:
         return network(tf,name,**cfg)
     L=tf.keras.layers
@@ -87,6 +91,9 @@ def build(tf,name,cfg):
 def optimize(args,folder,train,val,test,deadline):
     import tensorflow as tf
     name=args.model
+    price=name in EXPERIMENTS
+    def inputs(d,length):
+        return d[0][:,-length:,:4] if price else features(d,length)
     svm=name=='linear_svm'
     cuts=[-2,-1.5,-1.25,-1.1,-1,-.95,-.9,-.8,-.6,-.4,-.2,0,.2,.4,.6] if svm else CUTS
     study=optuna.create_study(study_name=name,direction='maximize',load_if_exists=True,
@@ -103,7 +110,7 @@ def optimize(args,folder,train,val,test,deadline):
     def objective(t):
         tf.keras.backend.clear_session()
         tf.keras.utils.set_random_seed(42)
-        cfg=parameters(t,name)
+        cfg=parameters(t,'cnn' if price else name)
         model=build(tf,name,cfg)
         path=folder/f'{t.number}.weights.h5'
         class Monitor(tf.keras.callbacks.Callback):
@@ -115,6 +122,10 @@ def optimize(args,folder,train,val,test,deadline):
                 v=logs['val_loss']
                 if not np.isfinite(v):
                     raise optuna.TrialPruned()
+                if price:
+                    f1,cut=select_cut(val[1],predict(model,xv),cuts)
+                    logs.update(val_f1=f1,val_cut=cut)
+                    v=-f1
                 if v<self.best:
                     self.best=v
                     model.save_weights(str(path))
@@ -123,12 +134,15 @@ def optimize(args,folder,train,val,test,deadline):
                 if t.should_prune():
                     raise optuna.TrialPruned()
         cb=tf.keras.callbacks
-        xv=features(val,cfg['lookback'])
-        model.fit(features(train,cfg['lookback']),train[1],validation_data=(xv,val[1]),
-            batch_size=cfg['batch'],epochs=args.epochs,verbose=2,callbacks=[
-            cb.ReduceLROnPlateau(factor=.5,patience=4,min_lr=1e-6),
-            cb.EarlyStopping(patience=10,min_delta=.0001),
-            cb.CSVLogger(str(folder/f'{t.number}.csv')),Monitor()])
+        xv=inputs(val,cfg['lookback'])
+        logger=cb.CSVLogger(str(folder/f'{t.number}.csv'))
+        callbacks=[cb.ReduceLROnPlateau(factor=.5,patience=4,min_lr=1e-6)]
+        if price:
+            callbacks.extend([Monitor(),logger,cb.EarlyStopping(monitor='val_f1',mode='max',patience=10,min_delta=.0001)])
+        else:
+            callbacks.extend([cb.EarlyStopping(patience=10,min_delta=.0001),logger,Monitor()])
+        model.fit(inputs(train,cfg['lookback']),train[1],validation_data=(xv,val[1]),
+            batch_size=cfg['batch'],epochs=args.epochs,verbose=2,callbacks=callbacks)
         model.load_weights(str(path))
         score,cut=choose(val[1],predict(model,xv),cuts)
         t.set_user_attr('cut',cut)
@@ -147,13 +161,13 @@ def optimize(args,folder,train,val,test,deadline):
     tf.keras.backend.clear_session()
     model=build(tf,name,best.params)
     model.load_weights(str(folder/f'{best.number}.weights.h5'))
-    return (predict(model,features(test,best.params['lookback']))>=best.user_attrs['cut'],
+    return (predict(model,inputs(test,best.params['lookback']))>=best.user_attrs['cut'],
             dict(**best.params,**best.user_attrs,val_f1=best.value,trial=best.number))
 
 
 def run(args):
     started=time.monotonic()
-    folder=args.root/args.model/str(args.fold)
+    folder=(args.root/'price_v1' if args.model in EXPERIMENTS else args.root)/args.model/str(args.fold)
     folder.mkdir(parents=True,exist_ok=True)
     config=json.dumps(vars(args),default=str,sort_keys=True)
     cfg=folder/'config.json'
@@ -165,7 +179,20 @@ def run(args):
     (train,val,test),meta=load(args.root/'cache',args.fold,args.assets)
     if train[0].shape[1]!=150 or meta[0]['setting']!='gmm_k10_diag_guarded':
         raise ValueError('Rebuild 150-bar guarded cache')
-    if args.model=='frequency':
+    if args.model in EXPERIMENTS:
+        if any(m['bar_label']!='end' for m in meta):
+            raise ValueError('Price study requires end-labelled candles')
+        coverage=pd.DataFrame(meta)[['asset','matched','clipped','intervals']]
+        coverage.to_csv(folder/'cache_coverage.csv',index=False)
+        print('Clipped target intervals',coverage.clipped.sum(),'of',coverage.intervals.sum())
+    if args.model.startswith('tick_'):
+        for part in (train,val,test):
+            tick_inputs(part,meta)
+    if args.model=='asset_frequency':
+        score,cut=select_cut(val[1],asset_profile(train,val),CUTS)
+        pred=asset_profile(train,test)>=cut
+        best=dict(val_f1=score,cut=cut)
+    elif args.model=='frequency':
         freq=train[1].mean(0)
         score,cut=choose(val[1],np.broadcast_to(freq,val[1].shape),CUTS)
         pred=np.broadcast_to(freq>=cut,test[1].shape)
@@ -188,6 +215,8 @@ def run(args):
     pd.DataFrame([dict(asset=a,**metrics(truth[assets==a],pred[assets==a]))
                   for a in np.unique(assets)]).to_csv(folder/'assets.csv',index=False)
     row=dict(model=args.model,fold=args.fold,**best,**metrics(truth,pred),seconds=time.monotonic()-started)
+    if args.model in EXPERIMENTS:
+        row.update(interval_scores(truth,pred))
     print(row)
     pd.DataFrame([row]).to_csv(folder/'pending.csv',index=False)
     (folder/'pending.csv').replace(folder/'scores.csv')
@@ -196,7 +225,7 @@ def run(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('root',type=Path)
-    p.add_argument('model',choices=(*MODELS,'report'))
+    p.add_argument('model',choices=(*MODELS,*EXPERIMENTS,'report','price_report'))
     p.add_argument('--fold',type=int,default=0)
     p.add_argument('--assets',type=int,default=39)
     p.add_argument('--epochs',type=int,default=100)
@@ -204,12 +233,17 @@ if __name__=='__main__':
     p.add_argument('--minutes',type=int,default=1380)
     p.add_argument('--nfolds',type=int,default=10)
     args=p.parse_args()
-    if args.model=='report':
+    if args.model in ('report','price_report'):
+        cols=['f1','iou','precision','recall','count_mae','seconds']
+        if args.model=='price_report':
+            MODELS=EXPERIMENTS
+            args.root=args.root/'price_v1'
+            cols+=['interval_f1','interval_precision','interval_recall']
         scores=pd.concat([pd.read_csv(args.root/m/str(i)/'scores.csv') for i in range(args.nfolds) for m in MODELS])
         if scores.groupby('fold').n.nunique().max()!=1:
             raise ValueError('Mismatched test samples')
         scores.to_csv(args.root/'folds.csv',index=False)
-        ranking=scores.groupby('model')[['f1','iou','precision','recall','count_mae','seconds']].mean().sort_values(
+        ranking=scores.groupby('model')[cols].mean().sort_values(
             'f1',ascending=False)
         ranking['f1_sd']=scores.groupby('model').f1.std()
         ranking.to_csv(args.root/'ranking.csv')
